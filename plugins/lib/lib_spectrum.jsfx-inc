@@ -1,0 +1,315 @@
+// lib_spectrum.jsfx-inc -- part of TheoRCD JSFX, by Théo Delecour.
+// https://github.com/theodcr/theorcd-jsfx -- released under GPLv3.
+// NoIndex: true
+@init
+
+function spa_win() instance(nfft, n2, win, wsum) local(i, dwp, wp, sacc, nrm) (
+  dwp  = 2.0 * $pi / nfft;
+  i    = 0;
+  sacc = 0.0;
+  loop(n2 + 1,
+    wp = i * dwp;
+    win[i] = 0.35875 - 0.48829 * cos(wp) + 0.14128 * cos(2.0 * wp) - 0.01168 * cos(3.0 * wp);
+    sacc += win[i];
+    i += 1;
+  );
+
+  wsum = 2.0 * sacc - win[0] - win[n2];
+  nrm  = 1.0 / wsum;
+  i = 0;
+  loop(n2 + 1, win[i] *= nrm; i += 1);
+);
+
+function spa_setbuf(base, fftsize, maxcols)
+  instance(nfft, n2, ws, hist, win, disp, wr, ncol, mcol, lastt) (
+  nfft  = fftsize;
+  n2    = fftsize * 0.5;
+  ws    = base;
+  hist  = ws   + nfft;
+  win   = hist + nfft;
+  disp  = win  + n2 + 1;
+  mcol  = maxcols;
+  wr    = 0;
+  ncol  = 0;
+  lastt = 0.0;
+  memset(hist, 0.0, nfft);
+  memset(disp, -300.0, maxcols);
+  this.spa_win();
+);
+
+function spa_set(floor_db, ceil_db, tilt_db_oct, tilt_pivot_hz, decay_s)
+  instance(floordb, ceildb, tiltoct, tiltpiv, decay) (
+  floordb = floor_db;
+  ceildb  = ceil_db;
+  tiltoct = tilt_db_oct;
+  tiltpiv = max(tilt_pivot_hz, 1.0);
+  decay   = max(decay_s, 0.001);
+);
+
+function spa_lineonly(on) instance(lineonly) ( lineonly = on; );
+
+function spa_smooth(oct) instance(smoct) ( smoct = max(oct, 0.0); );
+
+function spa_avg(tau_s) instance(avgtau, disp, mcol) (
+  tau_s !== avgtau && mcol > 0 ? memset(disp, -300.0, mcol);
+
+  avgtau = max(tau_s, 0.0);
+);
+
+function spa_reset() instance(disp, mcol, avgt) (
+  mcol > 0 ? memset(disp, -300.0, mcol);
+  avgt = 0.0;
+);
+
+function spa_cum(u, bmax) instance(ws) local(x, k) (
+  x = min(max(u + 0.5, 1.0), bmax + 1.0);
+  k = min(floor(x), bmax);
+  ws[k - 1] + (x - k) * (ws[k] - ws[k - 1]);
+);
+
+function spa_tick(x) instance(hist, nfft, wr) (
+  hist[wr] = x;
+  wr += 1;
+  wr >= nfft ? wr = 0;
+);
+
+function spa_analyze() instance(hist, win, ws, nfft, n2, wr) local(i, rd, wix) (
+  rd = wr;
+  i  = 0;
+  loop(nfft,
+    wix = i <= n2 ? i : nfft - i;
+    ws[i] = hist[rd] * win[wix];
+    rd += 1; rd >= nfft ? rd = 0;
+    i += 1;
+  );
+  fft_real(ws, nfft);
+  fft_permute(ws, n2);
+  ws[1] = 0.0;
+);
+
+function spa_axis(bw, fmin, fmax) instance(cols, lr, axfmin, mcol) (
+  cols   = min(floor(bw), mcol);
+  axfmin = fmin;
+  lr     = log(min(fmax, srate * 0.49) / fmin);
+);
+
+function spa_hz(c) instance(axfmin, lr, cols) (
+  axfmin * exp((c + 0.5) / cols * lr);
+);
+
+function spa_draw(bx, by, bw, bh, fmin, fmax, r, g, b)
+  instance(ws, disp, nfft, n2, ncol, mcol, lastt, floordb, ceildb, tiltoct, tiltpiv, decay,
+           cols, lr, axfmin, lineonly, smoct, avgtau, avgt)
+  local(bhz, span, bmax, il2, now, dt, kdec, kav, acc, dl, sg, mg, gb, wb, e0, e1, u0, u1,
+        wt, gv, c, f0, f1, fc, bf0, bf1, bf, ib, ie, ba, bb, j, m2, mm, m2a, m2b, frac,
+        dbv, dv, yv, ylast) (
+  this.spa_axis(bw, fmin, fmax);
+  cols >= 2 ? (
+
+    cols != ncol ? ( memset(disp, -300.0, mcol); ncol = cols; avgt = 0.0; );
+
+    now  = time_precise();
+    dt   = now - lastt;
+    lastt = now;
+    dt = dt < 0.001 ? 0.001 : (dt > 0.2 ? 0.2 : dt);
+    kdec = 1.0 - exp(-dt / decay);
+    kav  = avgtau > 0.0 ? max(1.0 - exp(-dt / avgtau), dt / (avgt + dt)) : 0.0;
+    avgt += dt;
+
+    this.spa_analyze();
+
+    bhz  = srate / nfft;
+    span = ceildb - floordb;
+    bmax = n2 - 1;
+    il2  = 1.0 / log(2.0);
+    smoct > 0.0 ? (
+
+      ws[0] = 0.0; acc = 0.0; j = 1;
+      loop(bmax,
+        acc += ws[j * 2] * ws[j * 2] + ws[j * 2 + 1] * ws[j * 2 + 1];
+        ws[j] = acc;
+        j += 1;
+      );
+
+      dl = lr / cols;
+      sg = smoct * log(2.0) / (2.0 * sqrt(2.0 * log(2.0))) / dl;
+      mg = max(min(ceil(3.5 * sg), floor((n2 - mcol - 1) / 3)), 0);
+      gb = ws + n2;
+      wb = gb + mcol + 2 * mg;
+
+      u1 = axfmin * exp(-mg * dl) / bhz;
+      e1 = this.spa_cum(u1, bmax);
+      j = 0;
+      loop(cols + 2 * mg,
+        u0 = u1; e0 = e1;
+        u1 = axfmin * exp((j + 1 - mg) * dl) / bhz;
+        e1 = this.spa_cum(u1, bmax);
+        acc = min(u1 + 0.5, bmax + 1.0) - max(u0 + 0.5, 1.0);
+        gb[j] = acc > 0.000001 ? (e1 - e0) / acc : -1.0;
+        j += 1;
+      );
+      j = 0;
+      loop(mg + 1, wb[j] = exp(-0.5 * sqr(j / sg)); j += 1);
+    );
+
+    gfx_r = r; gfx_g = g; gfx_b = b;
+    ylast = by + bh;
+    c = 0;
+    loop(cols,
+      f0 = axfmin * exp(c / cols * lr);
+      f1 = axfmin * exp((c + 1.0) / cols * lr);
+      fc = this.spa_hz(c);
+      bf0 = f0 / bhz;
+      bf1 = f1 / bhz;
+      ib = floor(bf0);
+      ie = floor(bf1);
+      smoct > 0.0 ? (
+
+        acc = 0.0; wt = 0.0; j = -mg;
+        loop(2 * mg + 1,
+          gv = gb[c + mg + j];
+          gv >= 0.0 ? ( acc += wb[abs(j)] * gv; wt += wb[abs(j)]; );
+          j += 1;
+        );
+        m2 = wt > 0.0 ? acc / wt : 0.0;
+      ) : ie > ib ? (
+
+        ba = max(ib + 1, 1);
+        bb = min(ie, bmax);
+        m2 = 0.0;
+        ba <= bb ? (
+          j = ba;
+          loop(bb - ba + 1,
+            mm = ws[j * 2] * ws[j * 2] + ws[j * 2 + 1] * ws[j * 2 + 1];
+            mm > m2 ? m2 = mm;
+            j += 1;
+          );
+        );
+      ) : (
+
+        bf = fc / bhz;
+        ba = min(max(floor(bf), 1), bmax);
+        bb = min(ba + 1, bmax);
+        frac = bf - ba;
+        frac = frac < 0.0 ? 0.0 : (frac > 1.0 ? 1.0 : frac);
+        m2a = ws[ba * 2] * ws[ba * 2] + ws[ba * 2 + 1] * ws[ba * 2 + 1];
+        m2b = ws[bb * 2] * ws[bb * 2] + ws[bb * 2 + 1] * ws[bb * 2 + 1];
+        m2 = m2a + (m2b - m2a) * frac;
+      );
+
+      avgtau > 0.0 ? (
+
+        dv = disp[c];
+        dv < 0.0 ? dv = m2 : dv += (m2 - dv) * kav;
+        disp[c] = dv;
+        dv = 10.0 * log10(max(dv, DENORM)) + tiltoct * log(fc / tiltpiv) * il2;
+      ) : (
+
+        dbv = 10.0 * log10(max(m2, DENORM)) + tiltoct * log(fc / tiltpiv) * il2;
+
+        dv = disp[c];
+        dbv > dv ? dv = dbv : dv += (dbv - dv) * kdec;
+        disp[c] = dv;
+      );
+
+      dv = dv < floordb ? floordb : (dv > ceildb ? ceildb : dv);
+      yv = by + bh * (ceildb - dv) / span;
+
+      !lineonly ? (
+        gfx_a = 0.20;
+        gfx_rect(bx + c, yv, 1.0, by + bh - yv);
+      );
+      c > 0 ? ( gfx_a = 0.85; gfx_line(bx + c - 1, ylast, bx + c, yv, 1); );
+      ylast = yv;
+      c += 1;
+    );
+  );
+);
+
+function spa_grid(bx, by, bw, bh, fmin, fmax, font)
+  instance(cols, lr, axfmin)
+  local(ofont, d, k, f, cf, xl, v, tw, th, dw, kw, lx, lend) (
+  this.spa_axis(bw, fmin, fmax);
+  cols >= 2 ? (
+    ofont = gfx_getfont() + 1;
+    gfx_setfont(font);
+
+    gfx_measurestr("0", dw, th);
+    gfx_measurestr("k", kw, th);
+    lend = bx - 1000.0;
+    d = 10.0;
+    k = 0;
+    loop(12,
+      f  = d * (k == 0 ? 1.0 : k == 1 ? 2.0 : 5.0);
+      cf = cols * log(f / axfmin) / lr - 0.5;
+      cf >= 0.0 && cf <= cols - 1.0 ? (
+        xl = bx + floor(cf + 0.5);
+        gfx_r = 0.32; gfx_g = 0.32; gfx_b = 0.36; gfx_a = 0.35;
+        gfx_rect(xl, by, 1, bh);
+        v  = f >= 1000.0 ? f / 1000.0 : f;
+        tw = dw * (v >= 100.0 ? 3 : v >= 10.0 ? 2 : 1) + (f >= 1000.0 ? kw : 0);
+        lx = xl + 3;
+        lx > lend + 4 && lx + tw <= bx + bw - 2 ? (
+          gfx_r = gfx_g = gfx_b = 0.45; gfx_a = 1.0;
+          gfx_x = lx; gfx_y = by + bh - th - 2;
+          gfx_drawnumber(v, 0);
+          f >= 1000.0 ? gfx_drawstr("k");
+          lend = lx + tw;
+        );
+      );
+      k += 1;
+      k == 3 ? ( k = 0; d *= 10.0; );
+    );
+    gfx_setfont(ofont);
+  );
+);
+
+function spq_db_curve(buf, n, bx, by, bw, bh, top_db, bot_db, r, g, b, dash)
+  local(c, dv, yv, ylast, sc, y0, span) (
+  span = top_db - bot_db;
+  sc   = bh / span;
+  y0   = by + (top_db - 0.0) * sc;
+  y0 >= by && y0 <= by + bh ? (
+    gfx_r = 0.32; gfx_g = 0.32; gfx_b = 0.36; gfx_a = 0.75;
+    gfx_line(bx, y0, bx + bw, y0, 0);
+  );
+  gfx_r = r; gfx_g = g; gfx_b = b; gfx_a = 1.0;
+  ylast = y0;
+  c = 0;
+  loop(n,
+    dv = buf[c];
+    dv = dv > top_db ? top_db : (dv < bot_db ? bot_db : dv);
+    yv = by + (top_db - dv) * sc;
+    c > 0 && (!dash || (c & 3) < 2) ? gfx_line(bx + c - 1, ylast, bx + c, yv, 1);
+    ylast = yv;
+    c += 1;
+  );
+);
+
+function spq_lin_curve(buf, n, bx, by, bw, bh, vmax, r, g, b, dash)
+  local(c, dv, yv, ylast, sc) (
+  sc = bh / max(vmax, 0.000001);
+  gfx_r = r; gfx_g = g; gfx_b = b; gfx_a = 1.0;
+  ylast = by + bh;
+  c = 0;
+  loop(n,
+    dv = buf[c];
+    dv = dv < 0.0 ? 0.0 : (dv > vmax ? vmax : dv);
+    yv = by + bh - dv * sc;
+    c > 0 && (!dash || (c & 3) < 2) ? gfx_line(bx + c - 1, ylast, bx + c, yv, 1);
+    ylast = yv;
+    c += 1;
+  );
+);
+
+function spq_nice_max(buf, n) local(c, mx) (
+  mx = 0.0;
+  c  = 0;
+  loop(n, buf[c] > mx ? mx = buf[c]; c += 1);
+  mx <=   5.0 ?   5.0 :
+  mx <=  10.0 ?  10.0 :
+  mx <=  20.0 ?  20.0 :
+  mx <=  50.0 ?  50.0 :
+  mx <= 100.0 ? 100.0 :
+  mx <= 200.0 ? 200.0 : 500.0;
+);

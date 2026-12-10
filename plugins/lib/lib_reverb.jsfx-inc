@@ -1,0 +1,317 @@
+// lib_reverb.jsfx-inc -- part of TheoRCD JSFX, by Théo Delecour.
+// https://github.com/theodcr/theorcd-jsfx -- released under GPLv3.
+// NoIndex: true
+@init
+
+function ap_setbuf(base, len) instance(buf, sz, wr) (
+  buf = base;
+  sz  = len;
+  wr  = 0;
+  memset(base, 0.0, len);
+);
+
+function ap_set(delay, gain) instance(dly, g) (
+  dly = delay;
+  g   = gain;
+);
+
+function ap_tick(x) instance(buf, sz, wr, dly, g) local(wd, wn) (
+  wd = dlx_lerp(buf, sz, wr - dly);
+  wn = x + g * wd + DENORM;
+  buf[wr] = wn;
+  wr += 1;
+  wr >= sz ? wr = 0;
+  wd - g * wn;
+);
+
+function ap_tick_at(x, delay, gain) instance(dly, g) (
+  dly = delay;
+  g   = gain;
+  this.ap_tick(x);
+);
+
+function ap_rpos(t) instance(wr) ( wr - 1.0 - t; );
+function ap_tap(t)  instance(buf, sz) ( dlx_lerp(buf, sz, this.ap_rpos(t)); );
+
+function rvlp(x, coef) instance(s) (
+  s += coef * (x - s) + DENORM;
+  s;
+);
+
+function apc_setbuf(base, nsec, seclen) instance(buf, ns, bsz, wr) (
+  buf = base;
+  ns  = nsec;
+  bsz = seclen;
+  wr  = 0;
+  memset(base, 0.0, nsec * seclen);
+);
+
+function apc_tick(x, dly, g) instance(buf, ns, bsz, wr)
+  local(sec, bp, rp, wd, wn, y) (
+  y   = x;
+  sec = 0;
+  rp  = wr - dly;
+  rp < 0 ? rp += bsz;
+  loop(ns,
+    bp = buf + sec * bsz;
+    wd = bp[rp];
+    wn = y + g * wd + DENORM;
+    bp[wr] = wn;
+    y = wd - g * wn;
+    sec += 1;
+  );
+  wr += 1;
+  wr >= bsz ? wr = 0;
+  y;
+);
+
+function mtx_hadamard8(p) local(a, b, c, d, e, f, g_, h) (
+  a = p[0]; b = p[1]; c = p[2]; d = p[3];
+  e = p[4]; f = p[5]; g_ = p[6]; h = p[7];
+
+  p[0] = a + e;  p[4] = a - e;
+  p[1] = b + f;  p[5] = b - f;
+  p[2] = c + g_; p[6] = c - g_;
+  p[3] = d + h;  p[7] = d - h;
+
+  a = p[0]; b = p[1]; c = p[2]; d = p[3];
+  e = p[4]; f = p[5]; g_ = p[6]; h = p[7];
+  p[0] = a + c;  p[2] = a - c;
+  p[1] = b + d;  p[3] = b - d;
+  p[4] = e + g_; p[6] = e - g_;
+  p[5] = f + h;  p[7] = f - h;
+
+  a = p[0]; b = p[1]; c = p[2]; d = p[3];
+  e = p[4]; f = p[5]; g_ = p[6]; h = p[7];
+  p[0] = (a + b) * 0.35355339059327373;  p[1] = (a - b) * 0.35355339059327373;
+  p[2] = (c + d) * 0.35355339059327373;  p[3] = (c - d) * 0.35355339059327373;
+  p[4] = (e + f) * 0.35355339059327373;  p[5] = (e - f) * 0.35355339059327373;
+  p[6] = (g_ + h) * 0.35355339059327373; p[7] = (g_ - h) * 0.35355339059327373;
+);
+
+function mtx_householder(p, n) local(c, k) (
+  k = 0.0;
+  c = 0;  loop(n, k += p[c]; c += 1; );
+  k *= 2.0 / n;
+  c = 0;  loop(n, p[c] -= k; c += 1; );
+);
+
+function mtx_flip(p, n, sp) local(c) (
+  c = 0;  loop(n, p[c] = p[c] * sp[c]; c += 1; );
+);
+
+function mtx_scale(p, gp, n) local(c) ( c = 0; loop(n, p[c] = p[c] * gp[c]; c += 1; ); );
+function mtx_add(p, q, n)    local(c) ( c = 0; loop(n, p[c] = p[c] + q[c];   c += 1; ); );
+
+function mtx_ramp(p, cp, sc, n, lo) local(c, v) (
+  c = 0;
+  loop(n, v = sc * cp[c];  p[c] = v < lo ? lo : v;  c += 1; );
+);
+
+function mtx_up2(p, n, l, r) local(c, gn) (
+  gn = sqrt(2.0 / n);
+  c = 0;
+  loop(n * 0.5, p[c] = l * gn;  p[c + 1] = r * gn;  c += 2; );
+);
+
+function mtx_down2(p, n) instance(outL, outR) local(c, gn) (
+  gn = sqrt(2.0 / n);
+  outL = 0.0;  outR = 0.0;
+  c = 0;
+  loop(n * 0.5, outL += p[c];  outR += p[c + 1];  c += 2; );
+  outL = outL * gn;  outR = outR * gn;
+);
+
+function rvnorm(g2sum, n) ( sqrt(max(0.0001, 1.0 - g2sum / n)); );
+
+function dlb_setbuf(base, nch, len) instance(buf, n, bsz, wr) (
+  buf = base;
+  n   = nch;
+  bsz = len;
+  wr  = 0;
+  memset(base, 0.0, nch * len);
+);
+
+function dlb_read(p, dp) instance(buf, n, bsz, wr) local(c, rp) (
+  c = 0;
+  loop(n,
+    rp = wr - dp[c];
+    rp < 0 ? rp += bsz;
+    p[c] = buf[c * bsz + rp];
+    c += 1;
+  );
+);
+
+function dlb_write(p) instance(buf, n, bsz, wr) local(c) (
+  c = 0;
+  loop(n, buf[c * bsz + wr] = p[c] + DENORM; c += 1; );
+  wr += 1;
+  wr >= bsz ? wr = 0;
+);
+
+function dlb_rw_c(p, dp) instance(buf, n, bsz, wr) local(c, bp, v) (
+  c = 0;
+  loop(n,
+    bp = buf + c * bsz;
+
+    v = dlx_cubic(bp, bsz, wr - dp[c]);
+    bp[wr] = p[c] + DENORM;
+    p[c] = v;
+    c += 1;
+  );
+  wr += 1;
+  wr >= bsz ? wr = 0;
+);
+
+function dlb_taps_c(p, dp, wp, nt) instance(buf, n, bsz, wr) local(c, k, j, bp, v) (
+  c = 0;
+  loop(n,
+    bp = buf + c * bsz;
+    v = 0.0;
+    k = 0;
+    loop(nt,
+      j = k * n + c;
+      v += wp[j] * dlx_cubic(bp, bsz, wr - dp[j]);
+      k += 1;
+    );
+    bp[wr] = p[c] + DENORM;
+    p[c] = v;
+    c += 1;
+  );
+  wr += 1;
+  wr >= bsz ? wr = 0;
+);
+
+function opb_setbuf(base, nch) instance(st, n) (
+  st = base;
+  n  = nch;
+  memset(base, 0.0, nch);
+);
+
+function opb_set(fc) instance(G) local(pw) (
+  pw = tan($pi * min(fc, srate * 0.45) / srate);
+  G  = pw / (1.0 + pw);
+);
+
+function opb_shelf_hi(p, dp) instance(st, n, G) local(c, x, v, lp) (
+  c = 0;
+  loop(n,
+    x  = p[c];
+    v  = (x - st[c]) * G;
+    lp = v + st[c];
+    st[c] = lp + v + DENORM;
+    p[c] = x - dp[c] * (x - lp);
+    c += 1;
+  );
+);
+
+function opb_shelf_lo(p, dp) instance(st, n, G) local(c, x, v, lp) (
+  c = 0;
+  loop(n,
+    x  = p[c];
+    v  = (x - st[c]) * G;
+    lp = v + st[c];
+    st[c] = lp + v + DENORM;
+    p[c] = x - dp[c] * lp;
+    c += 1;
+  );
+);
+
+function dfs_setbuf(base, lp) instance(dsz) local(o) (
+  o = base;
+  this.s0.dlb_setbuf(o, 8, lp[0]);  o += 8 * lp[0];
+  this.s1.dlb_setbuf(o, 8, lp[1]);  o += 8 * lp[1];
+  this.s2.dlb_setbuf(o, 8, lp[2]);  o += 8 * lp[2];
+  this.s3.dlb_setbuf(o, 8, lp[3]);  o += 8 * lp[3];
+  dsz = o - base;
+);
+
+function dfs_tick(p, dp, sp) (
+  this.s0.dlb_rw_c(p, dp);       mtx_hadamard8(p);  mtx_flip(p, 8, sp);
+  this.s1.dlb_rw_c(p, dp + 8);   mtx_hadamard8(p);  mtx_flip(p, 8, sp + 8);
+  this.s2.dlb_rw_c(p, dp + 16);  mtx_hadamard8(p);  mtx_flip(p, 8, sp + 16);
+  this.s3.dlb_rw_c(p, dp + 24);  mtx_hadamard8(p);  mtx_flip(p, 8, sp + 24);
+);
+
+function dfs_frac(p, n, off) local(c, f) (
+  c = 0;
+  loop(n,
+    f = off + c * 0.6180339887;
+    f = f - floor(f);
+    p[c] = (c + f) / n;
+    c += 1;
+  );
+);
+
+function dfs_pol(p) (
+  p[0]  =  1.0;  p[1]  = -1.0;  p[2]  = -1.0;  p[3]  =  1.0;
+  p[4]  =  1.0;  p[5]  =  1.0;  p[6]  = -1.0;  p[7]  = -1.0;
+  p[8]  =  1.0;  p[9]  =  1.0;  p[10] = -1.0;  p[11] = -1.0;
+  p[12] =  1.0;  p[13] = -1.0;  p[14] =  1.0;  p[15] = -1.0;
+  p[16] = -1.0;  p[17] =  1.0;  p[18] =  1.0;  p[19] = -1.0;
+  p[20] = -1.0;  p[21] =  1.0;  p[22] =  1.0;  p[23] = -1.0;
+  p[24] =  1.0;  p[25] = -1.0;  p[26] =  1.0;  p[27] =  1.0;
+  p[28] = -1.0;  p[29] = -1.0;  p[30] = -1.0;  p[31] =  1.0;
+);
+
+function fdn_setbuf(base, nch, maxlen) instance(n, len, cv, tv, wk, fsz) local(o, bl) (
+  n = nch;
+  o = base;
+  len = o;  o += n;
+  wk  = o;  o += n;
+  cv  = o;  o += 3 * n;
+  tv  = o;  o += 3 * n;
+  memset(base, 0.0, o - base);
+  this.gs.smb_setbuf(o, 3 * n);  o += 3 * n;
+  this.hi.opb_setbuf(o, n);      o += n;
+  this.lo.opb_setbuf(o, n);      o += n;
+  bl = ceil(maxlen) + 2;
+  this.dl.dlb_setbuf(o, n, bl);  o += n * bl;
+  fsz = o - base;
+);
+
+function fdn_set_smooth(hz) ( this.gs.smb_set(hz); );
+
+function fdn_len_max(base, span, nch) ( (span ^ ((nch - 1) / nch)) * base; );
+
+function fdn_set_len(base, span) instance(n, len) local(c) (
+  c = 0;
+  loop(n, len[c] = max(2.0, floor((span ^ (c / n)) * base + 0.5)); c += 1; );
+);
+
+function fdn_set_decay(t60, hi_hz, kap, lo_hz, lkap, cal_hz)
+  instance(n, len, tv, t60law, norm)
+  local(ny, c, bg, dh, dl, nhr, nhi, nlr, nli, gsum) (
+  ny = srate * 0.45;
+  this.ui.hi.onepole_set(min(hi_hz, ny));
+  this.ui.lo.onepole_set(min(lo_hz, ny));
+  this.ui.hi.onepole_resp(hz2omega(min(cal_hz, ny)));
+  this.ui.lo.onepole_resp(hz2omega(min(cal_hz, ny)));
+  t60law = t60 * (1.0 + kap * this.ui.hi.rhp + lkap * this.ui.lo.rlp);
+  c = 0;  gsum = 0.0;
+  loop(n,
+    bg = min(0.9995, 10.0 ^ ( -3.0 * (len[c] / srate) / t60law ));
+    dh = 1.0 - bg ^ kap;
+    dl = 1.0 - bg ^ lkap;
+    tv[c] = bg;  tv[n + c] = dh;  tv[2 * n + c] = dl;
+    nhr = 1.0 - dh * this.ui.hi.rhp;   nhi = -dh * this.ui.hi.ihp;
+    nlr = 1.0 - dl * this.ui.lo.rlp;   nli = -dl * this.ui.lo.ilp;
+    gsum += bg * bg * (nhr * nhr + nhi * nhi) * (nlr * nlr + nli * nli);
+    c += 1;
+  );
+  norm = rvnorm(gsum, n);
+  this.hi.opb_set(min(hi_hz, ny));
+  this.lo.opb_set(min(lo_hz, ny));
+);
+
+function fdn_tick(x, y) instance(n, len, cv, tv, wk) (
+  this.gs.smb_tick(cv, tv);
+  this.dl.dlb_read(wk, len);
+  memcpy(y, wk, n);
+  mtx_householder(wk, n);
+  this.hi.opb_shelf_hi(wk, cv + n);
+  this.lo.opb_shelf_lo(wk, cv + 2 * n);
+  mtx_scale(wk, cv, n);
+  mtx_add(wk, x, n);
+  this.dl.dlb_write(wk);
+);

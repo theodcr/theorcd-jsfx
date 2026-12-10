@@ -1,0 +1,297 @@
+desc:Limiteur
+Version: 0.1.0
+author: Théo Delecour
+tags: limiter dynamics bus
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Limiteur.md
+about:
+  Limiteur -- lookahead, true peak, brickwall mastering limiter
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Limiteur.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_dynamics.jsfx-inc
+import lib/lib_sat.jsfx-inc
+import lib/lib_gfx.jsfx-inc
+
+slider1:input_db=0<-6,24,0.1>Input (dB)
+slider2:ceiling_db=-1.0<-12,0,0.05>Ceiling (dB)
+slider3:response_ms=1.0<0.2,3,0.05:log>Response (ms)
+slider4:release_ms=100<10,1000,1:log>Release (ms)
+slider5:adapt_pct=50<0,100,1>Adapt (%)
+slider6:clip_pct=25<0,100,1>Clip (%)
+
+slider11:link_pct=100<0,100,1>Stereo link (%)
+slider12:tp_mode=1<0,2,1{Off,2x,4x}>True peak
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+freemem = 0;
+
+LA_MS_MAX       = 1.5;
+KNEE_MAX        = 0.10;
+HEADROOM_MAX_DB = 3.0;
+SLOW_MULT_MAX   = 16.0;
+CHG_MULT_MAX    = 40.0;
+REL_ATK_S       = 0.001;
+
+TP_HALF         = 8;
+TP_TAPS         = 16;
+DC_HZ           = 5.0;
+ROOM_MIN        = 0.25;
+
+SM_HZ           = 20.0;
+
+function smin_setbuf(base, cap) instance(vb, ib, cp, hd, ct) (
+  vb = base; ib = base + cap; cp = cap; hd = 0; ct = 0;
+);
+
+function smin_push(v, n, win) instance(vb, ib, cp, hd, ct) local(p) (
+
+  while(
+    ct > 0 ? (
+      p = hd + ct - 1; p >= cp ? p -= cp;
+      vb[p] >= v ? ( ct -= 1; 1; ) : 0;
+    ) : 0;
+  );
+  p = hd + ct; p >= cp ? p -= cp;
+  vb[p] = v; ib[p] = n; ct += 1;
+
+  while(
+    ib[hd] <= n - win ? ( hd += 1; hd >= cp ? hd = 0; ct -= 1; 1; ) : 0;
+  );
+  vb[hd];
+);
+
+function gfir_setbuf(base, kmax) instance(hb, km, wp) (
+  hb = base; km = kmax; wp = 0;
+);
+
+function gfir_tick(d, kb, klen) instance(hb, km, wp) local(acc, hp, i) (
+  hb[wp] = d; hb[wp + km] = d;
+  acc = 0.0;
+  hp  = wp + km - klen + 1;
+  i   = 0;
+  loop(klen, acc += hb[hp + i] * kb[i]; i += 1; );
+  wp += 1;  wp >= km ? wp = 0;
+  acc;
+);
+
+function tp_max(base, p, nph) local(ph, acc, i, sp, kp, best) (
+  best = 0.0;
+  ph   = 0;
+  loop(nph,
+    kp  = ph * TP_TAPS;
+    sp  = p - TP_HALF + 1;
+    acc = 0.0;
+    i   = 0;
+    loop(TP_TAPS, acc += base[sp + i] * tpc[kp + i]; i += 1; );
+    acc = abs(acc);
+    acc > best ? best = acc;
+    ph += 1;
+  );
+  best;
+);
+
+la_max = ceil(LA_MS_MAX * 0.001 * srate);
+la_max < 2 ? la_max = 2;
+tot_d  = la_max + TP_HALF;
+ring_n = tot_d + TP_HALF + 2;
+
+bufl = freemem; freemem += 2 * ring_n;
+bufr = freemem; freemem += 2 * ring_n;
+memset(bufl, 0.0, 2 * ring_n);  memset(bufr, 0.0, 2 * ring_n);
+wpos = 0;
+spos = 0;
+
+dq_cap = la_max + 2;
+envl.mn.smin_setbuf(freemem, dq_cap);  freemem += 2 * dq_cap;
+envr.mn.smin_setbuf(freemem, dq_cap);  freemem += 2 * dq_cap;
+
+k_max = la_max + 1;
+envl.fir.gfir_setbuf(freemem, k_max);  freemem += 2 * k_max;
+envr.fir.gfir_setbuf(freemem, k_max);  freemem += 2 * k_max;
+kbuf  = freemem; freemem += k_max;
+k_cur = 0;
+
+tpc = freemem; freemem += 3 * TP_TAPS;
+tp_ph = 0;
+loop(3,
+  tp_frac = tp_ph == 0 ? 0.5 : (tp_ph == 1 ? 0.25 : 0.75);
+  tp_sum  = 0.0;
+  tp_j    = 0;
+  loop(TP_TAPS,
+    tp_t = tp_frac - (tp_j - TP_HALF + 1);
+    tp_s = abs(tp_t) < 0.0000001 ? 1.0 : sin($pi * tp_t) / ($pi * tp_t);
+    tp_w = 0.5 - 0.5 * cos(2.0 * $pi * (tp_j + 1) / (TP_TAPS + 1));
+    tpc[tp_ph * TP_TAPS + tp_j] = tp_s * tp_w;
+    tp_sum += tp_s * tp_w;
+    tp_j += 1;
+  );
+  tp_j = 0;
+  loop(TP_TAPS, tpc[tp_ph * TP_TAPS + tp_j] = tpc[tp_ph * TP_TAPS + tp_j] / tp_sum;
+                tp_j += 1; );
+  tp_ph += 1;
+);
+
+dcl.onepole_set(DC_HZ);  dcr.onepole_set(DC_HZ);
+
+envl.rel.grsm_reset();  envr.rel.grsm_reset();
+
+smgain.sm_set(SM_HZ); smceil.sm_set(SM_HZ); smknee.sm_set(SM_HZ);
+smhead.sm_set(SM_HZ); smlink.sm_set(SM_HZ);
+
+grm.grp_init(24.0);
+clh.grsc_setbuf(freemem, 480, 3.0);  freemem += 480;
+ext_gr_meter = 0.0;
+
+@slider
+
+in_t = db2lin(input_db);
+ceil_t = db2lin(ceiling_db);
+clip01 = clip_pct / 100.0;
+knee_t = KNEE_MAX * clip01;
+head_t = db2lin(HEADROOM_MAX_DB * clip01);
+link_t = link_pct / 100.0;
+
+@block
+
+la_n = floor(response_ms * 0.001 * srate * 0.5 + 0.5);
+la_n < 2 ? la_n = 2;  la_n > la_max ? la_n = la_max;
+hold_w = la_n + 1;
+k_len  = la_n + 1;
+det_d  = tot_d - la_n;
+
+pdc_delay = tot_d;  pdc_bot_ch = 0;  pdc_top_ch = 2;
+
+tp_nph = tp_mode == 2 ? 3 : (tp_mode == 1 ? 1 : 0);
+
+k_len != k_cur ? (
+  k_cur = k_len;
+  k_sum = 0.0;  k_i = 0;
+  loop(k_len,
+    k_v = 0.5 * (1.0 - cos(2.0 * $pi * (k_i + 1) / (k_len + 1)));
+    kbuf[k_i] = k_v;  k_sum += k_v;  k_i += 1;
+  );
+  k_i = 0;  loop(k_len, kbuf[k_i] = kbuf[k_i] / k_sum; k_i += 1; );
+);
+
+adapt01  = adapt_pct / 100.0;
+rel_fast = release_ms * 0.001;
+rel_slow = rel_fast * (1.0 + (SLOW_MULT_MAX - 1.0) * adapt01);
+chg_mult = 1.0 + (CHG_MULT_MAX - 1.0) * adapt01;
+envl.rel.grsm_ssl_set(REL_ATK_S, rel_fast, rel_slow, chg_mult);
+envr.rel.grsm_ssl_set(REL_ATK_S, rel_fast, rel_slow, chg_mult);
+
+ext_gr_meter = -grm.grp_take_hold();
+
+@sample
+
+ing    = smgain.sm(in_t);
+ceil_s = smceil.sm(ceil_t);
+knee_s = smknee.sm(knee_t);
+head_s = smhead.sm(head_t);
+link_s = smlink.sm(link_t);
+
+tgt_s = ceil_s * (1.0 - knee_s) * head_s;
+
+xl = spl0 * ing;  xr = spl1 * ing;
+bufl[wpos] = xl;  bufl[wpos + ring_n] = xl;
+bufr[wpos] = xr;  bufr[wpos + ring_n] = xr;
+
+dpos = wpos + ring_n - det_d;
+al = abs(bufl[dpos]);  ar = abs(bufr[dpos]);
+tp_nph > 0 ? (
+  tl = tp_max(bufl, dpos, tp_nph);  tl > al ? al = tl;
+  tr = tp_max(bufr, dpos, tp_nph);  tr > ar ? ar = tr;
+);
+
+amx   = max(al, ar);
+lvl_l = al + (amx - al) * link_s;
+lvl_r = ar + (amx - ar) * link_s;
+
+need_l = lvl_l > tgt_s ? tgt_s / lvl_l : 1.0;
+need_r = lvl_r > tgt_s ? tgt_s / lvl_r : 1.0;
+
+held_l = envl.mn.smin_push(need_l, spos, hold_w);
+held_r = envr.mn.smin_push(need_r, spos, hold_w);
+spos += 1;
+
+hdb_l = lin2db(held_l);  rdb_l = envl.rel.grsm_ssl_db(hdb_l);
+hdb_r = lin2db(held_r);  rdb_r = envr.rel.grsm_ssl_db(hdb_r);
+relg_l = hdb_l <= rdb_l ? held_l : db2lin(rdb_l);
+relg_r = hdb_r <= rdb_r ? held_r : db2lin(rdb_r);
+
+gain_l = 1.0 + envl.fir.gfir_tick(relg_l - 1.0, kbuf, k_len);
+gain_r = 1.0 + envr.fir.gfir_tick(relg_r - 1.0, kbuf, k_len);
+
+opos  = wpos + ring_n - tot_d;
+pre_l = bufl[opos] * gain_l;
+pre_r = bufr[opos] * gain_r;
+
+room_l = ceil_s - abs(dcl.lp);  room_l < ceil_s * ROOM_MIN ? room_l = ceil_s * ROOM_MIN;
+room_r = ceil_s - abs(dcr.lp);  room_r < ceil_s * ROOM_MIN ? room_r = ceil_s * ROOM_MIN;
+clp_l = knee_clip(pre_l, room_l, knee_s);
+clp_r = knee_clip(pre_r, room_r, knee_s);
+
+dcl.onepole_tick(clp_l - pre_l);  spl0 = pre_l + dcl.hp;
+dcr.onepole_tick(clp_r - pre_r);  spl1 = pre_r + dcr.hp;
+
+spl0 > ceil_s ? spl0 = ceil_s : (spl0 < -ceil_s ? spl0 = -ceil_s);
+spl1 > ceil_s ? spl1 = ceil_s : (spl1 < -ceil_s ? spl1 = -ceil_s);
+
+wpos += 1;  wpos >= ring_n ? wpos = 0;
+
+red_env = max(-lin2db(gain_l), -lin2db(gain_r));
+red_env < 0.0 ? red_env = 0.0;
+ks_l = room_l * (1.0 - knee_s);  ks_r = room_r * (1.0 - knee_s);
+eng_l = abs(pre_l) > ks_l;  eng_r = abs(pre_r) > ks_r;
+red_clip = 0.0;
+eng_l ? ( rr = lin2db(abs(pre_l)) - lin2db(abs(clp_l)); rr > red_clip ? red_clip = rr; );
+eng_r ? ( rr = lin2db(abs(pre_r)) - lin2db(abs(clp_r)); rr > red_clip ? red_clip = rr; );
+red_tot = red_env + red_clip;
+grm.grp_tick(red_tot);
+clh.grsc_tick(red_clip);
+
+@gfx 460 260
+gfx_setfont(2, "Arial", 12);
+gfx_setfont(1, "Arial", 16);
+pad = 12;
+
+gfx_r = 0.35; gfx_g = 0.72; gfx_b = 0.95; gfx_a = 1.0;
+gfx_x = pad; gfx_y = pad;
+gfx_drawstr("Limiter");
+
+gfx_r = gfx_g = gfx_b = 0.50;
+gfx_x = pad; gfx_y = 40;
+gfx_drawstr("latency ");    gfx_drawnumber(tot_d, 0);
+gfx_drawstr(" smp / ");     gfx_drawnumber(1000.0 * tot_d / srate, 2);
+gfx_drawstr(" ms (fixed)   GR path ");
+gfx_drawnumber(2 * la_n + 1, 0);
+gfx_drawstr(" smp");
+
+clh_h = 48; gap = 6;
+scx = pad; scy = 66; scw = gfx_w - 2*pad; sch = max(24, gfx_h - scy - pad - gap - clh_h);
+grm.grp_draw(scx, scy, scw, sch, 0.35, 0.72, 0.95, 2);
+cly = scy + sch + gap; clw = scw - 18;
+clh.grsc_draw(scx, cly, clw, clh_h, 3.0, 0.98, 0.35, 0.25, 2);
+
+gfx_setfont(2);
+gl = 1;
+loop(2,
+  gy = cly + gl / 3.0 * clh_h;
+  gfx_r = 0.24; gfx_g = 0.24; gfx_b = 0.28; gfx_a = 0.7;
+  gfx_x = scx; gfx_y = gy; gfx_lineto(scx + clw, gy, 0);
+  gfx_r = gfx_g = gfx_b = 0.45; gfx_a = 1.0;
+  gfx_measurestr("-0", lw, lh);
+  gfx_x = scx + clw - 3 - lw; gfx_y = gy - lh - 1;
+  gfx_drawstr("-"); gfx_drawnumber(gl, 0);
+  gl += 1;
+);

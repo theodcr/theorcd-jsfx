@@ -1,0 +1,414 @@
+desc:La Presse
+Version: 0.1.0
+author: Théo Delecour
+tags: compressor dynamics vca opto vari-mu
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/La Presse.md
+about:
+  La Presse -- track compressor with five models
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/La Presse.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_dynamics.jsfx-inc
+import lib/lib_sat.jsfx-inc
+import lib/lib_gfx.jsfx-inc
+import lib/lib_alive.jsfx-inc
+
+slider1:model=0<0,4,1{VCA,Opto,Vari-Mu,Diode,Punch}>Model
+slider2:topology=1<0,1,1{Feedforward,Feedback}>Topology
+slider3:threshold_db=-18<-60,0,0.1>Threshold (dB)
+slider4:ratio=4<1,10,0.01:log>Ratio
+slider5:attack_ms=10<0.05,100,0.01:log>Attack (ms)
+slider6:release_ms=150<10,2000,1:log>Release (ms)
+
+slider11:sc_ext=0<0,1,1{Internal,External}>Sidechain
+slider12:sc_hpf_hz=20<20,2000,1:log>SC HPF (Hz)
+slider13:sc_lpf_hz=20000<200,20000,1:log>SC LPF (Hz)
+slider14:link_pct=100<0,100,1>Stereo link (%)
+slider15:sc_listen=0<0,1,1{Off,On}>SC listen
+
+slider21:drive_pct=0<0,100,1>Drive (%)
+
+slider31:makeup_db=0<-12,24,0.1>Makeup (dB)
+slider32:mix_pct=100<0,100,1>Mix (%)
+
+slider41:analog_pct=0<0,100,1>Analog (%)
+slider42:chan_id=0<0,128,1>Channel ID (0 = auto)
+
+in_pin:Input L
+in_pin:Input R
+in_pin:SC L
+in_pin:SC R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+overallscale = srate / 44100.0;
+freemem = 0;
+
+ext_gr_meter = 0.0;
+
+VCA_KNEE = 2.0;     OPTO_KNEE = 12.0;
+VM_P = 1.3;         DIODE_P = 1.2;
+
+DIODE_K_SCALE = 0.5;
+
+DIODE_PA = 0.0447;  DIODE_PB = 2.162;
+OPTO_SLOW_MULT = 8.0;  OPTO_MIX = 0.55;
+OPTO_SLOW_ATK_MULT = 6.0;
+
+VM_COUPLE_MULT = 2.0;  VM_CAPW = 0.35;
+VA_GAMMA = 8.0;
+PUNCH_RMS_MS = 30.0;
+
+DIODE_REST = 0.20;  DIODE_REL_MULT = 1.43;
+
+DK_STEP = 0.25;  DK_N = 37;
+dktab = freemem;  freemem += DK_N;
+dktab[ 0] =  0.00000;  dktab[ 1] =  0.07914;  dktab[ 2] =  0.23640;  dktab[ 3] =  0.50723;
+dktab[ 4] =  0.90090;  dktab[ 5] =  1.39501;  dktab[ 6] =  1.95673;  dktab[ 7] =  2.55972;
+dktab[ 8] =  3.18795;  dktab[ 9] =  3.83340;  dktab[10] =  4.49299;  dktab[11] =  5.16623;
+dktab[12] =  5.85353;  dktab[13] =  6.55516;  dktab[14] =  7.27051;  dktab[15] =  7.99757;
+dktab[16] =  8.73264;  dktab[17] =  9.47006;  dktab[18] = 10.20213;  dktab[19] = 10.91904;
+dktab[20] = 11.60902;  dktab[21] = 12.25853;  dktab[22] = 12.85265;  dktab[23] = 13.37559;
+dktab[24] = 13.81132;  dktab[25] = 14.14436;  dktab[26] = 14.36063;  dktab[27] = 14.44832;
+dktab[28] = 14.39876;  dktab[29] = 14.20718;  dktab[30] = 13.87328;  dktab[31] = 13.40161;
+dktab[32] = 12.80162;  dktab[33] = 12.08738;  dktab[34] = 11.27705;  dktab[35] = 10.39198;
+dktab[36] =  9.45570;
+
+GR_VCA = 0.05;  GR_OPTO = 0.14;  GR_VM = 0.16;  GR_DIODE = 0.12;  GR_PUNCH = 0.06;
+TUBE_GN = 2.5;
+
+DRIVE_MAX = 4.0;
+DC_HZ = 5.0;
+LISTEN_GFLOOR = 0.01;
+LVM_WIN = 0.4;  LVM_GATE = -60.0;  LVM_RANGE = 12.0;
+
+TOL_GR      = 0.06;
+SAG_DRIVE   = 0.75;
+SAG_BIAS    = 0.225;
+DRIFT_DB    = 0.30;
+DRIFT_HZ    = 0.08;
+
+HPF_TILT    = 2.5;
+XT_BLEED_DB = -55.0;
+XT_HF       = 4000.0;
+
+chA.ar.grsm_reset();  chA.opto.grsm_reset();  chA.vm.grsm_reset();  chA.va.grsm_reset();
+chB.ar.grsm_reset();  chB.opto.grsm_reset();  chB.vm.grsm_reset();  chB.va.grsm_reset();
+chA.dc.onepole_set(DC_HZ);       chB.dc.onepole_set(DC_HZ);
+chA.gd = 1.0;  chB.gd = 1.0;
+d_rest = 1.0;
+
+chA.fbprev = 0.0; chB.fbprev = 0.0;
+chA.ms = 0.0; chB.ms = 0.0;
+chA.g = 1.0; chB.g = 1.0;
+
+FADE_N = max(1.0, floor(0.010 * srate));
+lastmodel = -1; lasttopo = -1; lastscext = -1; switch_arm = 0; fadectr = 0;
+chA.gapp = 1.0; chB.gapp = 1.0; gfreezeA = 1.0; gfreezeB = 1.0;
+
+smThr.sm_set(); smRatio.sm_set(); smMk.sm_set();
+smMix.sm_set(); smDrv.sm_set(); smBlend.sm_set();
+
+smAnalog.sm_set();  analogS = analog_pct / 100.0;
+
+grm.grp_init(30.0);
+
+CLS_SPAN   = 6.0;
+HIST_COLS  = 480;
+HIST_WIN   = 3.0;
+HIST_FLOOR = -72.0;
+histbuf = freemem; freemem += 2 * HIST_COLS;
+tsm.tsc_setbuf(histbuf, HIST_COLS, HIST_WIN);
+
+lvm.lvm_set(LVM_WIN, LVM_GATE);  lvm.lvm_reset();
+
+sagcmp.sag_set(0.005, 0.200, 1.0, 5.0);
+
+driftLfoA.lfo_set(DRIFT_HZ);  driftLfoB.lfo_set(lfo_hz_b(DRIFT_HZ));
+
+xt.xtalk_set(XT_BLEED_DB, XT_HF);
+sagDev = 0.0;
+driftGainA = 1.0;  driftGainB = 1.0;
+lfo_seeded = 0;
+
+function dio_p_of_ratio(r) (
+  1.0 + DIODE_PA * max(0.0, r - 1.0) ^ DIODE_PB;
+);
+
+function dio_k_of_ratio(r) local(dkx, dki, dkt, dka, dkb) (
+  dkx = (r - 1.0) / DK_STEP;
+  dki = min(DK_N - 2, max(0, dkx | 0));
+  dkt = max(0.0, min(1.0, dkx - dki));
+  dka = dktab[dki];  dkb = dktab[dki + 1];
+  dka <= 0.0 ? dkt * dkb : exp(log(dka) + dkt * (log(dkb) - log(dka)));
+);
+
+DIODE_K0 = dio_k_of_ratio(3.0);  DIODE_P0 = dio_p_of_ratio(3.0);
+
+function mc_gain(det, det_r)
+  instance(gd, g)
+  local(det_db, over, gr_pow, gt_pow, gt_rms, gt_dio, u,
+        g_ar, g_opt, g_vm, g_dio, g_va, gsel) (
+  det_db = lin2db(det);
+
+  gr_pow = topology ? comp_gain_db_fb(det_db, thr_db_s, R_s, knee_pow)
+                    : comp_gain_db(det_db, thr_db_s, R_s, knee_pow);
+  gt_pow = db2lin(gr_pow);
+
+  gt_rms = db2lin(comp_gain_db(lin2db(det_r), thr_db_s, R_s, knee_pow));
+
+  over   = det / thr_lin_s;  over < 1.0 ? over = 1.0;
+  gt_dio = comp_gain_diode(over, k_dio, p_dio);
+
+  g_ar  = this.ar.grsm_ar(gt_pow);
+  g_opt = this.opto.grsm_opto(gt_pow);
+  g_va  = this.va.grsm_va(gt_rms);
+  g_vm  = this.vm.grsm_varimu(gt_dio);
+
+  gt_dio < gd ? gd = gt_dio + d_atk_c * (gd - gt_dio) : (
+    u  = gd < 1.0 ? 1.0 + ((1.0 / gd - 1.0) / DIODE_K0) ^ (1.0 / DIODE_P0) : 1.0;
+    u  = d_rest + d_rel_c * (u - d_rest);
+    gd = comp_gain_diode(u, DIODE_K0, DIODE_P0);
+  );
+  g_dio = gd;
+
+  gsel = model == 0 ? g_ar : model == 1 ? g_opt : model == 2 ? g_vm : model == 3 ? g_dio : g_va;
+  gsel += DENORM;
+  g = gsel;
+  gsel;
+);
+
+@slider
+analog01 = analog_pct / 100.0;
+
+(model != lastmodel || topology != lasttopo || sc_ext != lastscext) ? (
+  switch_arm = 1;  lastmodel = model;  lasttopo = topology;  lastscext = sc_ext;
+);
+
+chan_id <= 0 ? ( chan_id = chid_next(); sliderchange(chan_id); ) : chid_seen(chan_id);
+id.rng_seed(chan_id);
+
+tolp.tol_pair(id.rng(), id.rng(), 1.0, 1.0);
+tolRandA = tolp.tolA - 1.0;
+tolRandB = tolp.tolB - 1.0;
+!lfo_seeded ? (
+  driftLfoA.lfo_seed(id.rng());  driftLfoB.lfo_seed(id.rng());
+  lfo_seeded = 1;
+);
+
+knee_pow = 4.0;  p_dio = 1.3;  mc_tube = 0;  gr_couple = 0.0;
+model == 0 ? ( knee_pow = VCA_KNEE;                gr_couple = GR_VCA;   ) :
+model == 1 ? ( knee_pow = OPTO_KNEE;  mc_tube = 1; gr_couple = GR_OPTO;  ) :
+model == 2 ? ( p_dio = VM_P;          mc_tube = 1; gr_couple = GR_VM;    ) :
+model == 3 ? ( p_dio = DIODE_P;                    gr_couple = GR_DIODE; ) :
+             ( knee_pow = VCA_KNEE;                gr_couple = GR_PUNCH; );
+
+dio_law = (model == 2 || model == 3);
+ff_law  = (model == 4);
+dio_map = (model == 3);
+
+sagDrive = 0.0; sagBias = 0.0; driftScale = 0.3;
+model == 0 ? ( sagDrive = SAG_DRIVE * 0.5; driftScale = 0.5; ) :
+model == 1 ? ( sagDrive = SAG_DRIVE; sagBias = SAG_BIAS; driftScale = 1.0; ) :
+model == 2 ? ( sagDrive = SAG_DRIVE; sagBias = SAG_BIAS; driftScale = 1.0; ) :
+model == 3 ? ( sagDrive = SAG_DRIVE * 0.7; driftScale = 0.7; ) :
+             ( sagDrive = SAG_DRIVE * 0.6; driftScale = 0.4; );
+
+mk_lin_t = db2lin(makeup_db);
+mix01_t  = mix_pct / 100.0;
+drv_t    = drive_pct / 100.0 * DRIVE_MAX;
+blend_t  = link_pct / 100.0;
+
+@block
+
+ext_gr_meter = -grm.grp_take_hold();
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+atk_s = attack_ms * 0.001;  rel_s = release_ms * 0.001;
+chA.ar.grsm_set(atk_s, rel_s, rel_s);
+chB.ar.grsm_set(atk_s, rel_s, rel_s);
+chA.opto.grsm_opto_set(atk_s, rel_s, rel_s * OPTO_SLOW_MULT, OPTO_MIX, OPTO_SLOW_ATK_MULT);
+chB.opto.grsm_opto_set(atk_s, rel_s, rel_s * OPTO_SLOW_MULT, OPTO_MIX, OPTO_SLOW_ATK_MULT);
+chA.vm.grsm_varimu_set(atk_s, rel_s, rel_s * VM_COUPLE_MULT, VM_CAPW);
+chB.vm.grsm_varimu_set(atk_s, rel_s, rel_s * VM_COUPLE_MULT, VM_CAPW);
+chA.va.grsm_va_set(atk_s, rel_s, VA_GAMMA);
+chB.va.grsm_va_set(atk_s, rel_s, VA_GAMMA);
+
+d_atk_c = sec2coef(atk_s);
+d_rel_c = sec2coef(rel_s * DIODE_REL_MULT);
+d_rest  = 1.0 - DIODE_REST;
+rms_c   = exp(-1.0 / (PUNCH_RMS_MS * 0.001 * srate));
+
+nyq = srate * 0.45;
+sc_lpf_c = min(sc_lpf_hz, nyq);
+chA.hpf.svf_set(sc_hpf_hz, 0.707);  chA.lpf.svf_set(sc_lpf_c, 0.707);
+chB.hpf.svf_set(sc_hpf_hz, 0.707);  chB.lpf.svf_set(sc_lpf_c, 0.707);
+
+driftGainA = db2lin(DRIFT_DB * driftScale * analogS * driftLfoA.lfo_tick());
+driftGainB = db2lin(DRIFT_DB * driftScale * analogS * driftLfoB.lfo_tick());
+hpf_thr_base = -HPF_TILT * log10(max(sc_hpf_hz / 20.0, 1.0));
+
+@sample
+
+thr_db_s  = smThr.sm(threshold_db);
+R_s       = smRatio.sm(ratio);
+mk_lin_s  = smMk.sm(mk_lin_t);
+mix_s     = smMix.sm(mix01_t);
+drv_s     = smDrv.sm(drv_t);
+blend_s   = smBlend.sm(blend_t);
+analogS   = smAnalog.sm(analog01);
+
+dryL = spl0; dryR = spl1;
+scL  = sc_ext ? spl2 : dryL;
+scR  = sc_ext ? spl3 : dryR;
+
+inA = dryL;  inB = dryR;  scA = scL;  scB = scR;
+
+useFB = (topology && !ff_law) || dio_law;
+dsrcA = useFB ? chA.fbprev : scA;
+dsrcB = useFB ? chB.fbprev : scB;
+
+chA.hpf.svf_tick(dsrcA);  fyA = chA.hpf.hp;  chA.lpf.svf_tick(fyA);  magA = abs(chA.lpf.lp);
+chB.hpf.svf_tick(dsrcB);  fyB = chB.hpf.hp;  chB.lpf.svf_tick(fyB);  magB = abs(chB.lpf.lp);
+
+sagDev = sagcmp.sag_tick01((magA + magB) * DET_NORM);
+thr_db_s  = thr_db_s + hpf_thr_base * analogS;
+thr_lin_s = db2lin(thr_db_s);
+
+k_dio     = dio_map ? dio_k_of_ratio(R_s) : max(0.0, (R_s - 1.0) * DIODE_K_SCALE);
+dio_map ? p_dio = dio_p_of_ratio(R_s);
+
+magA = magA * driftGainA;  magB = magB * driftGainB;
+
+chA.ms = chA.lpf.lp * chA.lpf.lp + rms_c * (chA.ms - chA.lpf.lp * chA.lpf.lp) + DENORM;
+chB.ms = chB.lpf.lp * chB.lpf.lp + rms_c * (chB.ms - chB.lpf.lp * chB.lpf.lp) + DENORM;
+rmsA = sqrt(2.0 * chA.ms) * driftGainA;  rmsB = sqrt(2.0 * chB.ms) * driftGainB;
+rmsShared = max(rmsA, rmsB);
+detrA = blend_s * rmsShared + (1.0 - blend_s) * rmsA;
+detrB = blend_s * rmsShared + (1.0 - blend_s) * rmsB;
+
+magShared = max(magA, magB);
+detA = blend_s * magShared + (1.0 - blend_s) * magA;
+detB = blend_s * magShared + (1.0 - blend_s) * magB;
+
+gA = chA.mc_gain(detA, detrA);
+gB = chB.mc_gain(detB, detrB);
+
+tolGRa = 1.0 + tolRandA * TOL_GR * analogS;
+tolGRb = 1.0 + tolRandB * TOL_GR * analogS;
+tolGRa != 1.0 ? gA = db2lin(lin2db(gA) * tolGRa);
+tolGRb != 1.0 ? gB = db2lin(lin2db(gB) * tolGRb);
+
+switch_arm ? (
+  gfreezeA = chA.gapp;  gfreezeB = chB.gapp;
+  fadectr = FADE_N;
+  chA.dc.s = 0.0;      chB.dc.s = 0.0;
+  switch_arm = 0;
+);
+fadectr > 0 ? (
+  xf = 1.0 - fadectr / FADE_N;
+  gA = gfreezeA + xf * (gA - gfreezeA);
+  gB = gfreezeB + xf * (gB - gfreezeB);
+  fadectr -= 1;
+);
+chA.gapp = gA;  chB.gapp = gB;
+
+compA = inA * gA;  compB = inB * gB;
+
+chA.fbprev = scA * gA;  chB.fbprev = scB * gB;
+
+redA_db = -lin2db(gA);  redA_db < 0.0 ? redA_db = 0.0;
+redB_db = -lin2db(gB);  redB_db < 0.0 ? redB_db = 0.0;
+
+drvA = drv_s + (gr_couple * redA_db + sagDrive * sagDev) * analogS;
+drvB = drv_s + (gr_couple * redB_db + sagDrive * sagDev) * analogS;
+biasSag = sagBias * sagDev * analogS;
+mc_tube ? (
+
+  colA = tube_shape(compA, drvA, biasSag, TUBE_GN);
+  chA.dc.onepole_tick(colA - compA);   colA = compA + chA.dc.hp;
+  colB = tube_shape(compB, drvB, biasSag, TUBE_GN);
+  chB.dc.onepole_tick(colB - compB);   colB = compB + chB.dc.hp;
+) : (
+  colA = sat_shape(compA, drvA, 0.0);
+  colB = sat_shape(compB, drvB, 0.0);
+);
+
+outA = (1.0 - mix_s) * inA + mix_s * mk_lin_s * colA;
+outB = (1.0 - mix_s) * inB + mix_s * mk_lin_s * colB;
+
+spl0 = outA;  spl1 = outB;
+
+xt.xtalk_tick(spl0, spl1);
+spl0 += (xt.outL - spl0) * analogS;
+spl1 += (xt.outR - spl1) * analogS;
+
+red = max(redA_db, redB_db);
+grm.grp_tick(red);
+
+det_mx = model == 4 ? max(detrA, detrB) : max(detA, detB);
+cls = (lin2db(det_mx) - thr_db_s) / CLS_SPAN;
+cls > 1.0 ? cls = 1.0 : (cls < -1.0 ? cls = -1.0);
+tsm.tsc_tick(det_mx, cls);
+
+lvm.lvm_tick(dryL, dryR, spl0, spl1);
+
+sc_listen ? (
+  spl0 = useFB ? chA.lpf.lp / max(gA, LISTEN_GFLOOR) : chA.lpf.lp;
+  spl1 = useFB ? chB.lpf.lp / max(gB, LISTEN_GFLOOR) : chB.lpf.lp;
+);
+
+@gfx 480 380
+gfx_setfont(2, "Arial", 12);
+gfx_setfont(1, "Arial", 16);
+pad = 12;
+
+gfx_r = 1.0; gfx_g = 0.55; gfx_b = 0.25; gfx_a = 1.0;
+gfx_x = pad; gfx_y = pad;
+gfx_drawstr("MultiComp");
+
+sc_listen ? (
+  gfx_r = 1.0; gfx_g = 0.3; gfx_b = 0.25;
+  gfx_x = gfx_w * 0.5 - 28; gfx_y = pad;
+  gfx_drawstr("SC LISTEN");
+);
+
+(dio_law && !topology) ? (
+  gfx_r = 0.95; gfx_g = 0.75; gfx_b = 0.30;
+  gfx_measurestr("FB FORCED", fbf_w, fbf_h);
+  gfx_x = gfx_w - pad - fbf_w; gfx_y = pad;
+  gfx_drawstr("FB FORCED");
+);
+
+(ff_law && topology) ? (
+  gfx_r = 0.95; gfx_g = 0.75; gfx_b = 0.30;
+  gfx_measurestr("FF FORCED", fbf_w, fbf_h);
+  gfx_x = gfx_w - pad - fbf_w; gfx_y = pad;
+  gfx_drawstr("FF FORCED");
+);
+
+hy = 42; hh = 74;
+tsm.tsc_draw(pad, hy, gfx_w - 2*pad, hh, HIST_FLOOR, 0.95, 0.60, 0.20, 0.30, 0.62, 0.90);
+
+lvy = gfx_h - 32;
+scx = pad; scy = hy + hh + 6; scw = gfx_w - 2*pad; sch = max(24, lvy - 8 - scy);
+grm.grp_draw(scx, scy, scw, sch, 0.30, 0.62, 0.90, 2);
+
+gfx_r = gfx_g = gfx_b = 0.85; gfx_a = 1.0;
+gfx_x = pad; gfx_y = lvy + 2;
+gfx_drawstr("Match ");
+lvm.active ? (
+  lvm.db >= 0 ? gfx_drawstr("+");
+  gfx_drawnumber(lvm.db, 1);  gfx_drawstr(" dB");
+) : gfx_drawstr("--");
+gfxm_delta_bar(pad + 96, lvy, gfx_w - 2*pad - 96, 16, lvm.db, LVM_RANGE, lvm.active);

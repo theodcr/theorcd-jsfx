@@ -1,0 +1,120 @@
+// lib_alive.jsfx-inc -- part of TheoRCD JSFX, by Théo Delecour.
+// https://github.com/theodcr/theorcd-jsfx -- released under GPLv3.
+// NoIndex: true
+@init
+
+function lfo_seed(offset01) instance(phase) ( phase = offset01 - floor(offset01); );
+function lfo_set(hz)        instance(freq)  ( freq = hz; );
+function lfo_tick()         instance(phase, freq) (
+  phase += freq * samplesblock / srate;
+  phase >= 1.0 ? phase -= floor(phase);
+  sin(2.0 * $pi * phase);
+);
+
+function lfo_hz_b(hz) ( hz * 1.31; );
+
+function sh_tick(trig, newval) instance(held, armed) (
+  trig && armed ? ( held = newval; armed = 0; );
+  trig ? 0 : armed = 1;
+  held;
+);
+
+function sag_set(fast_atk_s, fast_rel_s, slow_atk_s, slow_rel_s)
+  instance(fa, fr, sa, sr) (
+  fa = sec2coef(fast_atk_s); fr = sec2coef(fast_rel_s);
+  sa = sec2coef(slow_atk_s); sr = sec2coef(slow_rel_s);
+);
+
+function sag_tick_raw(det) instance(fa, fr, sa, sr, fast, slow, primed, raw) (
+
+  (primed == 0 && det > 0.0001) ? ( fast = det; slow = det; primed = 1; );
+  det > fast ? fast = det + fa * (fast - det) : fast = det + fr * (fast - det);
+
+  fast > slow ? slow = fast + sa * (slow - fast) : slow = fast + sr * (slow - fast);
+  fast += DENORM; slow += DENORM;
+
+  raw = (fast - slow) / (slow + 0.0001);
+);
+
+function sag_squash(raw) ( raw > 0.0 ? raw / (1.0 + raw) : 0.0; );
+
+function sag_tick01(det) ( sag_squash(this.sag_tick_raw(det)); );
+
+function xtalk_set(bleed_db, hf_hz) instance(g, k) (
+  g = 10.0 ^ (bleed_db / 20.0);
+  k = 1.0 - exp(-2.0 * $pi * hf_hz / srate);
+);
+
+function xtalk_tick(l, r)
+  instance(g, k, sL, sR, zL, zR, outL, outR) local(hl, hr) (
+  sL += (l - sL) * k + DENORM; hl = l - sL;
+  sR += (r - sR) * k + DENORM; hr = r - sR;
+  outL = l + g * zR;
+  outR = r + g * zL;
+  zL = hl; zR = hr;
+  outL;
+);
+
+function dither_tick(white) instance(b0, b1, b2, b3, b4, b5, b6, pink) (
+  b0 = 0.99886 * b0 + white * 0.0555179;
+  b1 = 0.99332 * b1 + white * 0.0750759;
+  b2 = 0.96900 * b2 + white * 0.1538520;
+  b3 = 0.86650 * b3 + white * 0.3104856;
+  b4 = 0.55000 * b4 + white * 0.5329522;
+  b5 = -0.7616 * b5 - white * 0.0168980;
+  pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+  b6 = white * 0.115926;
+  pink;
+);
+
+function nz_seed(s) (
+  this.rng_seed(s);
+);
+function nz_set(rms_db) instance(floor_lin) (
+  floor_lin = db2lin(rms_db) / 0.193;
+);
+function nz_tick() instance(floor_lin) local(white) (
+  white = this.rng() * 2.0 - 1.0;
+  this.dither_tick(white) * floor_lin;
+);
+
+function wf_set(wow_hz, wow_amt, flut_hz, flut_amt, scr_hz, scr_amt)
+  instance(fw, ff, fs, aw, af, asc) (
+  fw = wow_hz  / srate;  aw  = wow_amt;
+  ff = flut_hz / srate;  af  = flut_amt;
+  fs = scr_hz  / srate;  asc = scr_amt;
+);
+
+function wf_seed(o1, o2, o3) instance(pw, pf, ps) (
+  pw = o1 - floor(o1);
+  pf = o2 - floor(o2);
+  ps = o3 - floor(o3);
+);
+
+function wf_tick(depth) instance(pw, pf, ps, fw, ff, fs, aw, af, asc, dev) (
+  pw += fw;  pw >= 1.0 ? pw -= 1.0;
+  pf += ff;  pf >= 1.0 ? pf -= 1.0;
+  ps += fs;  ps >= 1.0 ? ps -= 1.0;
+  dev = depth * ( aw  * sin(2.0 * $pi * pw)
+                + af  * sin(2.0 * $pi * pf)
+                + asc * sin(2.0 * $pi * ps) );
+  dev;
+);
+
+function lfoq_seed(offset01) instance(q0, q90, primed) local(th) (
+  th  = 2.0 * $pi * (offset01 - floor(offset01));
+  q0  = cos(th);
+  q90 = sin(th);
+  primed = 1;
+);
+
+function lfoq_set(hz) instance(qe, q0, q90, primed) (
+  qe = 2.0 * sin($pi * hz / srate);
+  !primed ? ( q0 = 1.0; q90 = 0.0; primed = 1; );
+);
+
+function lfoq_tick() instance(qe, q0, q90) (
+  q0  -= qe * q90;
+  q90 += qe * q0;
+  q0;
+);

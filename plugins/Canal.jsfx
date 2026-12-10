@@ -1,0 +1,382 @@
+desc:Canal
+Version: 0.1.0
+author: Théo Delecour
+tags: saturation console preamp eq channel
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Canal.md
+about:
+  Canal -- analog channel preamp: filters, tilt EQ, drive and slew
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Canal.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_sat.jsfx-inc
+import lib/lib_alive.jsfx-inc
+import lib/lib_gfx.jsfx-inc
+import lib/lib_spectrum.jsfx-inc
+
+slider1:hpf_slope=1<0,3,1{Off,6 dB/oct,12 dB/oct,18 dB/oct}>HPF slope
+slider2:hpf_hz=30<20,500,1:log>HPF (Hz)
+
+slider11:lpf_slope=1<0,2,1{Off,6 dB/oct,12 dB/oct}>LPF slope
+slider12:lpf_hz=20000<1000,20000,10:log>LPF (Hz)
+
+slider21:tilt_db=0<-6,6,0.1>Tilt (dB)
+
+slider31:drive_db=0<0,18,0.1>Drive (dB)
+slider32:out_db=0<-12,12,0.1>Output (dB)
+
+slider41:analog_pct=0<0,100,1>Analog (%)
+slider42:chan_id=0<0,128,1>Channel ID (0 = auto)
+slider43:noise_on=0<0,1,1{Off,On}>Channel hiss
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+
+DC_HZ     = 5.0;
+
+GN_BASE   = 1.3;
+
+TOL_GN    = 0.05;
+
+FLUX_DB   = 3.0;
+
+FLUX_HZ   = 250.0;
+BASE_SLEW = 0.40;
+SLEW_EPS  = 0.001;
+
+BIAS_MAX  = 0.30;
+HPF_ENV   = 0.06;
+SLEW_SAG  = 0.80;
+SLEW_LFO  = 0.25;
+Q_LFO     = 0.05;
+LIFE_HZ   = 0.15;
+
+TOL_FREQ  = 0.005;
+TOL_DRIVE = 0.05;
+TOL_GAIN  = 0.03;
+TOL_TILT  = 0.04;
+XT_BLEED_DB = -55.0;
+
+XT_HF       = 4000.0;
+LVM_WIN = 0.4;  LVM_GATE = -60.0;  LVM_RANGE = 12.0;
+XF_HZ     = 20.0;
+
+LPF_Q     = 0.70710678;
+
+NOISE_DB    = -96.0;
+
+NOISE_CURVE = 0.30;
+
+left.nz.nz_set(NOISE_DB);  right.nz.nz_set(NOISE_DB);
+
+oscale = srate / 44100.0;
+nyq    = srate * 0.45;
+lpnyq  = srate * 0.49;
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+left.satDc.onepole_set(DC_HZ);   right.satDc.onepole_set(DC_HZ);
+
+left.fluxPre.bq_setLoShelf(FLUX_HZ, FLUX_DB);
+right.fluxPre.bq_setLoShelf(FLUX_HZ, FLUX_DB);
+left.fluxPost.bq_setInverseOf(left.fluxPre.b0, left.fluxPre.b1, left.fluxPre.b2,
+                              left.fluxPre.a1, left.fluxPre.a2);
+right.fluxPost.bq_setInverseOf(right.fluxPre.b0, right.fluxPre.b1, right.fluxPre.b2,
+                               right.fluxPre.a1, right.fluxPre.a2);
+
+progSag.sag_set(0.005, 0.200, 1.0, 5.0);
+
+xt.xtalk_set(XT_BLEED_DB, XT_HF);
+
+smDrL.sm_set();  smDrR.sm_set();
+smOutL.sm_set(); smOutR.sm_set();
+smGnL.sm_set();  smGnR.sm_set();
+
+smAn.sm_set();
+
+smLpfL.sm_set(); smLpfR.sm_set();
+LPF_DZ = 0.000000001;
+
+smOpOn.sm_set(XF_HZ);  smSvfOn.sm_set(XF_HZ);
+smLp1On.sm_set(XF_HZ); smLp2On.sm_set(XF_HZ);
+
+smNzOn.sm_set(XF_HZ);
+
+smQL.sm_set(XF_HZ);  smQR.sm_set(XF_HZ);
+
+lifeLfoL.lfo_set(LIFE_HZ);  lifeLfoR.lfo_set(lfo_hz_b(LIFE_HZ));
+
+lvm.lvm_set(LVM_WIN, LVM_GATE);  lvm.lvm_reset();
+
+SPA_FFT   = 8192;
+SPA_COLS  = 1024;
+SPA_FLOOR = -90.0;
+SPA_CEIL  = 0.0;
+SPA_TILT  = 4.5;
+SPA_PIVOT = 1000.0;
+SPA_DECAY = 0.35;
+CURVE_TOP = 12.0;
+CURVE_BOT = -24.0;
+UI_FMIN   = 20.0;
+UI_FMAX   = 20000.0;
+
+freemem  = 0;
+spabuf   = freemem; freemem += 2 * SPA_FFT + SPA_FFT / 2 + 1 + SPA_COLS;
+curvebuf = freemem; freemem += SPA_COLS;
+spa.spa_setbuf(spabuf, SPA_FFT, SPA_COLS);
+spa.spa_set(SPA_FLOOR, SPA_CEIL, SPA_TILT, SPA_PIVOT, SPA_DECAY);
+
+ui_dirty     = 1;
+ui_cols_last = 0;
+
+lfo_seeded = 0;
+
+@slider
+ui_dirty = 1;
+
+analog01 = analog_pct / 100.0;
+
+chan_id <= 0 ? ( chan_id = chid_next(); sliderchange(chan_id); ) : chid_seen(chan_id);
+id.rng_seed(chan_id);
+tolp.tol_pair(id.rng(), id.rng(), TOL_FREQ,  analog01);  tf_hpL = tolp.tolA;  tf_hpR = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_FREQ,  analog01);  tf_lpL = tolp.tolA;  tf_lpR = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_DRIVE, analog01);  td_L   = tolp.tolA;  td_R   = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_GAIN,  analog01);  tg_L   = tolp.tolA;  tg_R   = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_FREQ,  analog01);  tp_tL  = tolp.tolA;  tp_tR  = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_TILT,  analog01);  tt_L   = tolp.tolA;  tt_R   = tolp.tolB;
+
+tolp.tol_pair(id.rng(), id.rng(), TOL_GN,    analog01);  tn_L   = tolp.tolA;  tn_R   = tolp.tolB;
+
+!lfo_seeded ? (
+  lifeLfoL.lfo_seed(id.rng());
+  lifeLfoR.lfo_seed(id.rng());
+  left.nz.nz_seed(chan_id);
+  right.nz.nz_seed(chan_id + 1000003);
+  lfo_seeded = 1;
+);
+
+hpf_bL = min(max(hpf_hz * tf_hpL, 20.0), nyq);
+hpf_bR = min(max(hpf_hz * tf_hpR, 20.0), nyq);
+lpf_fL = min(max(lpf_hz * tf_lpL, 100.0), lpnyq);
+lpf_fR = min(max(lpf_hz * tf_lpR, 100.0), lpnyq);
+
+opOn_t  = (hpf_slope == 1) || (hpf_slope == 3);
+svfOn_t = (hpf_slope == 2) || (hpf_slope == 3);
+
+svfQ    = (hpf_slope == 3) ? 1.0 : 0.70710678;
+
+lp1On_t = (lpf_slope == 1);
+lp2On_t = (lpf_slope == 2);
+
+nzOn_t  = noise_on;
+
+left.tilt.tilt_set(700.0 * tp_tL, tilt_db * tt_L);
+right.tilt.tilt_set(700.0 * tp_tR, tilt_db * tt_R);
+
+dr_base = db2lin(drive_db) - 1.0;
+dr_L_t  = dr_base * td_L;
+dr_R_t  = dr_base * td_R;
+out_L_t = db2lin(out_db) * tg_L;
+out_R_t = db2lin(out_db) * tg_R;
+
+gn_L_t  = GN_BASE * tn_L;
+gn_R_t  = GN_BASE * tn_R;
+
+@block
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+lfoLh = lifeLfoL.lfo_tick();
+lfoRh = lifeLfoR.lfo_tick();
+
+bdev = sag_squash(progSag.raw);
+
+hpf_mL = min(max(hpf_bL * (1.0 + HPF_ENV * analog01 * bdev), 20.0), nyq);
+hpf_mR = min(max(hpf_bR * (1.0 + HPF_ENV * analog01 * bdev), 20.0), nyq);
+
+qL = min(max(svfQ * (1.0 + Q_LFO * analog01 * lfoLh), 0.3), 40.0);
+qR = min(max(svfQ * (1.0 + Q_LFO * analog01 * lfoRh), 0.3), 40.0);
+
+left.hpf1.onepole_set(hpf_mL);   right.hpf1.onepole_set(hpf_mR);
+left.hpf2.svf_set(hpf_mL, qL);   right.hpf2.svf_set(hpf_mR, qR);
+
+@sample
+
+inL = spl0;  inR = spl1;
+
+spa.spa_tick((inL + inR) * DET_NORM);
+
+opon_s  = smOpOn.sm(opOn_t);
+svfon_s = smSvfOn.sm(svfOn_t);
+left.hpf1.onepole_tick(spl0);
+right.hpf1.onepole_tick(spl1);
+hp1L = spl0 + (left.hpf1.hp  - spl0) * opon_s;
+hp1R = spl1 + (right.hpf1.hp - spl1) * opon_s;
+
+left.hpf2.svf_setQ(smQL.smg(qL));
+right.hpf2.svf_setQ(smQR.smg(qR));
+left.hpf2.svf_tick(hp1L);
+right.hpf2.svf_tick(hp1R);
+spl0 = hp1L + (left.hpf2.hp  - hp1L) * svfon_s;
+spl1 = hp1R + (right.hpf2.hp - hp1R) * svfon_s;
+
+det = (abs(spl0) + abs(spl1)) * DET_NORM;
+dev = progSag.sag_tick01(det);
+
+lp1on_s = smLp1On.sm(lp1On_t);
+lp2on_s = smLp2On.sm(lp2On_t);
+
+lpfL_s = smLpfL.sm(lpf_fL);
+abs(lpfL_s - lpfL_c) > LPF_DZ ? (
+  lpfL_c = lpfL_s;
+  left.lpf1.bq_setMatchedLP1(lpfL_c);
+  left.lpf2.bq_setMatchedLP(lpfL_c, LPF_Q);
+);
+lpfR_s = smLpfR.sm(lpf_fR);
+abs(lpfR_s - lpfR_c) > LPF_DZ ? (
+  lpfR_c = lpfR_s;
+  right.lpf1.bq_setMatchedLP1(lpfR_c);
+  right.lpf2.bq_setMatchedLP(lpfR_c, LPF_Q);
+);
+lp1L = left.lpf1.bq(spl0);
+lp1R = right.lpf1.bq(spl1);
+lp2L = left.lpf2.bq(spl0);
+lp2R = right.lpf2.bq(spl1);
+lpN1L = spl0 + (lp1L - spl0) * lp1on_s;
+lpN1R = spl1 + (lp1R - spl1) * lp1on_s;
+spl0 = lpN1L + (lp2L - lpN1L) * lp2on_s;
+spl1 = lpN1R + (lp2R - lpN1R) * lp2on_s;
+
+spl0 = left.tilt.tilt_tick(spl0);
+spl1 = right.tilt.tilt_tick(spl1);
+
+drL  = smDrL.sm(dr_L_t);
+drR  = smDrR.sm(dr_R_t);
+gnL  = smGnL.sm(gn_L_t);
+gnR  = smGnR.sm(gn_R_t);
+
+anS  = smAn.sm(analog01);
+
+dgL  = min(drL, 1.0);
+dgR  = min(drR, 1.0);
+
+biasL = BIAS_MAX * anS * dev * dgL;
+biasR = BIAS_MAX * anS * dev * dgR;
+
+satLinL = spl0;   satLinR = spl1;
+spl0 = left.fluxPre.bq(spl0);
+spl1 = right.fluxPre.bq(spl1);
+spl0 = tube_shape(spl0, drL, biasL, gnL);
+spl1 = tube_shape(spl1, drR, biasR, gnR);
+spl0 = left.fluxPost.bq(spl0);
+spl1 = right.fluxPost.bq(spl1);
+
+slewAmtL = BASE_SLEW * anS * dgL * (1.0 + SLEW_LFO * lfoLh) * (1.0 + SLEW_SAG * dev);
+slewAmtR = BASE_SLEW * anS * dgR * (1.0 + SLEW_LFO * lfoRh) * (1.0 + SLEW_SAG * dev);
+slewAmtL < SLEW_EPS ? slewAmtL = 0.0;
+slewAmtR < SLEW_EPS ? slewAmtR = 0.0;
+left.slew.slew_set(slewAmtL, oscale);    spl0 = left.slew.slew_tick(spl0);
+right.slew.slew_set(slewAmtR, oscale);   spl1 = right.slew.slew_tick(spl1);
+
+left.satDc.onepole_tick(spl0 - satLinL);    spl0 = satLinL + left.satDc.hp;
+right.satDc.onepole_tick(spl1 - satLinR);   spl1 = satLinR + right.satDc.hp;
+
+noiseAmt = anS ^ NOISE_CURVE;
+nzOnS = smNzOn.sm(nzOn_t);
+spl0 += left.nz.nz_tick() * noiseAmt * nzOnS;
+spl1 += right.nz.nz_tick() * noiseAmt * nzOnS;
+
+spl0 *= smOutL.sm(out_L_t);
+spl1 *= smOutR.sm(out_R_t);
+
+xt.xtalk_tick(spl0, spl1);
+spl0 += (xt.outL - spl0) * anS;
+spl1 += (xt.outR - spl1) * anS;
+
+lvm.lvm_tick(inL, inR, spl0, spl1);
+
+@gfx 560 330
+
+gfx_setfont(1, "Arial", 16);
+gfx_setfont(2, "Arial", 12);
+gfx_setfont(1);
+ui_pad = 12;
+ui_px = ui_pad;
+ui_py = ui_pad + 22;
+ui_pw = gfx_w - 2 * ui_pad;
+ui_ph = gfx_h - ui_py - ui_pad - 26;
+
+gfx_r = 0.85; gfx_g = 0.72; gfx_b = 0.40; gfx_a = 1.0;
+gfx_x = ui_pad; gfx_y = ui_pad;
+gfx_drawstr("Channel");
+
+(ui_pw >= 16 && ui_ph >= 16) ? (
+  gfx_r = 0.09; gfx_g = 0.09; gfx_b = 0.11; gfx_a = 1.0;
+  gfx_rect(ui_px, ui_py, ui_pw, ui_ph);
+
+  spa.spa_grid(ui_px, ui_py, ui_pw, ui_ph, UI_FMIN, UI_FMAX, 2);
+  spa.spa_draw(ui_px, ui_py, ui_pw, ui_ph, UI_FMIN, UI_FMAX, 0.38, 0.72, 0.95);
+
+  spa.spa_axis(ui_pw, UI_FMIN, UI_FMAX);
+  ui_cols = spa.cols;
+  (ui_dirty || ui_cols != ui_cols_last) ? (
+    ui_dirty = 0;
+    ui_cols_last = ui_cols;
+
+    ui.hp1.onepole_set(min(max(hpf_hz, 20.0), nyq));
+    ui.hp2.svf_set(min(max(hpf_hz, 20.0), nyq), svfQ);
+    ui.lp1.bq_setMatchedLP1(min(max(lpf_hz, 100.0), lpnyq));
+    ui.lp2.bq_setMatchedLP(min(max(lpf_hz, 100.0), lpnyq), LPF_Q);
+    ui.tl.tilt_set(700.0, tilt_db);
+
+    ui_c = 0;
+    loop(ui_cols,
+      ui_fc = spa.spa_hz(ui_c);
+      ui_w  = 2.0 * $pi * ui_fc / srate;
+      ui.hp1.onepole_resp(ui_w);
+      ui.hp2.svf_resp(ui_w);
+      ui.lp1.bq_resp(ui_w);
+      ui.lp2.bq_resp(ui_w);
+      ui.tl.tilt_resp(ui_w);
+
+      ui_re = 1.0 + (ui.hp1.rhp - 1.0) * opOn_t;
+      ui_im =       (ui.hp1.ihp - 0.0) * opOn_t;
+
+      ui_ar = 1.0 + (ui.hp2.rhp - 1.0) * svfOn_t;
+      ui_ai =       (ui.hp2.ihp - 0.0) * svfOn_t;
+      ui_tr = ui_re * ui_ar - ui_im * ui_ai;
+      ui_im = ui_re * ui_ai + ui_im * ui_ar;   ui_re = ui_tr;
+
+      ui_ar = 1.0 + (ui.lp1.rbq - 1.0) * lp1On_t + (ui.lp2.rbq - 1.0) * lp2On_t;
+      ui_ai =       ui.lp1.ibq * lp1On_t + ui.lp2.ibq * lp2On_t;
+      ui_tr = ui_re * ui_ar - ui_im * ui_ai;
+      ui_im = ui_re * ui_ai + ui_im * ui_ar;   ui_re = ui_tr;
+
+      ui_tr = ui_re * ui.tl.rtl - ui_im * ui.tl.itl;
+      ui_im = ui_re * ui.tl.itl + ui_im * ui.tl.rtl;   ui_re = ui_tr;
+      curvebuf[ui_c] = 10.0 * log10(max(ui_re * ui_re + ui_im * ui_im, DENORM));
+      ui_c += 1;
+    );
+  );
+  spq_db_curve(curvebuf, ui_cols, ui_px, ui_py, ui_pw, ui_ph,
+               CURVE_TOP, CURVE_BOT, 0.95, 0.62, 0.25, 0);
+);
+
+lvy = ui_py + ui_ph + 6;
+gfx_setfont(1);
+gfx_r = gfx_g = gfx_b = 0.85; gfx_a = 1.0;
+gfx_x = ui_pad; gfx_y = lvy + 2;
+gfx_drawstr("Match ");
+lvm.active ? (
+  lvm.db >= 0 ? gfx_drawstr("+");
+  gfx_drawnumber(lvm.db, 1);  gfx_drawstr(" dB");
+) : gfx_drawstr("--");
+gfxm_delta_bar(ui_pad + 96, lvy, gfx_w - 2*ui_pad - 96, 16, lvm.db, LVM_RANGE, lvm.active);

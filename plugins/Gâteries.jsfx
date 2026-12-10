@@ -1,0 +1,205 @@
+desc:Gâteries
+Version: 0.1.0
+author: Théo Delecour
+tags: gate dynamics expander
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Gâteries.md
+about:
+  Gâteries -- lookahead gate and downward expander
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Gâteries.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_dynamics.jsfx-inc
+import lib/lib_gfx.jsfx-inc
+
+slider1:threshold_db=-40<-80,0,0.1>Threshold (dB)
+slider2:range_db=80<0,90,1>Range (dB)
+slider3:hyst_db=4<0,24,0.1>Hysteresis (dB)
+slider4:knee_db=6<0,24,0.1>Knee (dB)
+
+slider11:attack_ms=1<0.05,50,0.05:log>Attack (ms)
+slider12:hold_ms=50<0,500,1:log>Hold (ms)
+slider13:release_ms=100<5,2000,1:log>Release (ms)
+
+slider21:sc_ext=0<0,1,1{Internal,External}>Sidechain
+slider22:sc_hpf_hz=20<20,2000,1:log>SC HPF (Hz)
+slider23:sc_lpf_hz=20000<200,20000,1:log>SC LPF (Hz)
+slider24:lookahead_ms=2<0,5,0.1>Lookahead (ms)
+slider25:sc_listen=0<0,1,1{Off,On}>SC listen
+slider26:link=1<0,1,1{Off,On}>Stereo link
+
+in_pin:Input L
+in_pin:Input R
+in_pin:SC L
+in_pin:SC R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+freemem = 0;
+ext_noinit = 1;
+
+GATE_RATIO = 10.0;
+DET_ATK    = 0.0001;
+DET_REL    = 0.010;
+SM_HZ      = 20.0;
+
+maxLA = ceil(0.005 * srate) + 4;
+bufL = freemem; freemem += maxLA;
+bufR = freemem; freemem += maxLA;
+
+function gate_reset() (
+  memset(bufL, 0.0, maxLA); memset(bufR, 0.0, maxLA);
+  wpos = 0;
+
+  gm.g = 1.0; gL.g = 1.0; gR.g = 1.0;
+  gm.gate_open = 1; gL.gate_open = 1; gR.gate_open = 1;
+  gm.hold_ctr = 0; gL.hold_ctr = 0; gR.hold_ctr = 0;
+  gAppL = 1.0; gAppR = 1.0;
+  gm.fe.env = 0; gL.fe.env = 0; gR.fe.env = 0;
+  gL.hpf.ic1eq = gL.hpf.ic2eq = gL.lpf.ic1eq = gL.lpf.ic2eq = 0;
+  gR.hpf.ic1eq = gR.hpf.ic2eq = gR.lpf.ic1eq = gR.lpf.ic2eq = 0;
+
+  gm.ths.primed = gL.ths.primed = gR.ths.primed = 0;
+  smKnee.primed = smRange.primed = 0;
+  switch_arm = 0; fadectr = 0;
+);
+gate_reset();
+
+gm.ths.sm_set(SM_HZ); gL.ths.sm_set(SM_HZ); gR.ths.sm_set(SM_HZ);
+smKnee.sm_set(SM_HZ); smRange.sm_set(SM_HZ);
+link_inited = 0;
+
+FADE_N   = max(1.0, floor(0.020 * srate));
+lastlink = -1; switch_arm = 0; fadectr = 0;
+
+grm.grp_init(40.0);
+
+CLS_SPAN   = 6.0;
+HIST_COLS  = 460;
+HIST_WIN   = 3.0;
+HIST_FLOOR = -84.0;
+histbuf = freemem; freemem += 2 * HIST_COLS;
+tsm.tsc_setbuf(histbuf, HIST_COLS, HIST_WIN);
+
+function gate_gain(fastE)
+  instance(gate_open, hold_ctr, g)
+  local(det_db, thr, gr_db, gt) (
+  det_db = lin2db(fastE);
+
+  det_db >= open_thr ? gate_open = 1 : (det_db <= close_thr ? gate_open = 0);
+  thr    = gate_open ? close_thr : open_thr;
+  thr    = this.ths.sm(thr);
+  gr_db  = exp_gain_db(det_db, thr, GATE_RATIO, knee_s, range_s);
+  gt     = db2lin(gr_db);
+
+  gt >= g ? ( g = gt + atk_c * (g - gt); hold_ctr = hold_n; )
+          : ( hold_ctr > 0 ? hold_ctr -= 1 : g = gt + rel_c_blk * (g - gt); );
+  g += DENORM;
+  g;
+);
+
+@slider
+
+open_thr  = threshold_db;
+close_thr = threshold_db - hyst_db;
+
+!link_inited ? ( lastlink = link; link_inited = 1; );
+
+(link != lastlink) ? ( switch_arm = 1; lastlink = link; );
+
+@block
+
+play_now = play_state & 1;
+play_now && !play_last ? gate_reset();
+play_last = play_now;
+
+atk_c     = sec2coef(attack_ms * 0.001);
+rel_c_blk = sec2coef(release_ms * 0.001);
+fa_c = sec2coef(DET_ATK);  fr_c = sec2coef(DET_REL);
+hold_n = hold_ms * 0.001 * srate;
+
+nyq   = srate * 0.45;
+sc_lp = min(sc_lpf_hz, nyq);
+gL.hpf.svf_set(sc_hpf_hz, 0.707);  gL.lpf.svf_set(sc_lp, 0.707);
+gR.hpf.svf_set(sc_hpf_hz, 0.707);  gR.lpf.svf_set(sc_lp, 0.707);
+
+LA_samps  = min(maxLA - 1, floor(lookahead_ms * 0.001 * srate + 0.5));
+pdc_delay = LA_samps; pdc_bot_ch = 0; pdc_top_ch = 2;
+
+@sample
+
+knee_s  = smKnee.sm(knee_db);
+range_s = smRange.sm(range_db);
+
+scL = sc_ext ? spl2 : spl0;
+scR = sc_ext ? spl3 : spl1;
+gL.hpf.svf_tick(scL); yL = gL.hpf.hp;  gL.lpf.svf_tick(yL); magL = abs(gL.lpf.lp);
+gR.hpf.svf_tick(scR); yR = gR.hpf.hp;  gR.lpf.svf_tick(yR); magR = abs(gR.lpf.lp);
+
+mag   = max(magL, magR);
+fastE = gm.fe.env_ar(mag,  fa_c, fr_c);
+fL    = gL.fe.env_ar(magL, fa_c, fr_c);
+fR    = gR.fe.env_ar(magR, fa_c, fr_c);
+gMv   = gm.gate_gain(fastE);
+gLu   = gL.gate_gain(fL);
+gRu   = gR.gate_gain(fR);
+link ? ( gLv = gMv; gRv = gMv; ) : ( gLv = gLu; gRv = gRu; );
+
+link ? ( det_v = fastE; thr_v = gm.ths.y; )
+     : ( fL >= fR ? ( det_v = fL; thr_v = gL.ths.y; ) : ( det_v = fR; thr_v = gR.ths.y; ); );
+cls = (lin2db(det_v) - thr_v) / CLS_SPAN;
+cls > 1.0 ? cls = 1.0 : (cls < -1.0 ? cls = -1.0);
+tsm.tsc_tick(det_v, cls);
+
+bufL[wpos] = spl0; bufR[wpos] = spl1;
+rpos = wpos - LA_samps; rpos < 0 ? rpos += maxLA;
+dL = bufL[rpos]; dR = bufR[rpos];
+wpos += 1; wpos >= maxLA ? wpos = 0;
+
+switch_arm ? (
+  gfrzL = gAppL; gfrzR = gAppR;
+  fadectr = FADE_N;
+  switch_arm = 0;
+);
+gAppL = gLv; gAppR = gRv;
+fadectr > 0 ? (
+  xf = 1.0 - fadectr / FADE_N;
+  gAppL = gfrzL + xf * (gAppL - gfrzL);
+  gAppR = gfrzR + xf * (gAppR - gfrzR);
+  fadectr -= 1;
+);
+
+spl0 = dL * gAppL;
+spl1 = dR * gAppR;
+
+sc_listen ? ( spl0 = gL.lpf.lp;  spl1 = gR.lpf.lp; );
+
+red = max(-lin2db(gAppL), -lin2db(gAppR));
+red < 0.0 ? red = 0.0;
+grm.grp_tick(red);
+
+@gfx 460 300
+gfx_setfont(2, "Arial", 12);
+gfx_setfont(1, "Arial", 16);
+pad = 12;
+
+gfx_r = gfx_g = gfx_b = 0.72; gfx_a = 1.0;
+gfx_x = pad; gfx_y = pad;
+gfx_drawstr("Gate");
+
+gopen = link ? gm.gate_open : (gL.gate_open || gR.gate_open);
+gopen ? ( gfx_r = 0.35; gfx_g = 0.85; gfx_b = 0.45; )
+      : ( gfx_r = gfx_g = gfx_b = 0.30; );
+gfx_x = gfx_w - pad - 44; gfx_y = pad;
+gopen ? gfx_drawstr("OPEN") : gfx_drawstr("SHUT");
+
+hy = 44; hh = 74;
+tsm.tsc_draw(pad, hy, gfx_w - 2*pad, hh, HIST_FLOOR, 0.95, 0.60, 0.20, 0.30, 0.62, 0.90);
+
+scx = pad; scy = hy + hh + 6; scw = gfx_w - 2*pad; sch = max(24, gfx_h - scy - pad);
+grm.grp_draw(scx, scy, scw, sch, 0.30, 0.62, 0.90, 2);

@@ -1,0 +1,160 @@
+desc:Utilitaire
+Version: 0.1.0
+author: Théo Delecour
+tags: stereo mid-side meter utility
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Utilitaire.md
+about:
+  Utilitaire -- stereo and mid-side mixing utility and VU meter
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Utilitaire.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_gfx.jsfx-inc
+
+slider1:mode=0<0,2,1{L/R to L/R,L/R to M/S (encode),M/S to L/R (decode)}>Mode
+slider2:swap=0<0,1,1{L/R,R/L}>Channel order
+slider3:inv_l=0<0,1,1{Normal,Inverted}>Polarity L
+slider4:inv_r=0<0,1,1{Normal,Inverted}>Polarity R
+
+slider11:m_db=0<-30,6,0.1>Mid (dB)
+slider12:s_db=0<-30,6,0.1>Side (dB)
+slider13:out_db=0<-30,6,0.1>Output (dB)
+slider14:pan_pct=0<-100,100,1>Pan (%)
+slider15:pan_mode=1<0,1,1{Balance,Stereo pan}>Pan mode
+
+slider21:vu_ref_db=-18<-24,-6,0.5>VU 0 dB (dBFS)
+
+slider31:delay_smp=0<0,1000,1>Delay (samples)
+slider32:delay_ms=0<0,10000,0.1>Delay (ms)
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+freemem = 0;
+
+OFF_DB   = -30.0;
+GAIN_EPS = 0.0001;
+AMT_EPS  = 0.0005;
+DLY_XF_S = 0.010;
+
+function dz01(v) ( v < AMT_EPS ? 0.0 : (v > 1.0 - AMT_EPS ? 1.0 : v) );
+
+function gsm(t) local(g) ( g = this.sm(t); abs(g - t) < GAIN_EPS ? t : g );
+function gain_t(db) ( db <= OFF_DB ? 0.0 : db2lin(db) );
+
+smLL.sm_set(); smLR.sm_set(); smRL.sm_set(); smRR.sm_set();
+smM.sm_set();  smS.sm_set();  smO.sm_set();
+smW0.sm_set(); smW1.sm_set(); smW2.sm_set();
+vuA.vu_init();  vuB.vu_init();
+
+dly_sz = 1000 + ceil(10.0 * srate) + 2;
+dlL.dl_setbuf(freemem, dly_sz);  freemem += dly_sz;
+dlR.dl_setbuf(freemem, dly_sz);  freemem += dly_sz;
+dly_xfn = max(1, floor(DLY_XF_S * srate + 0.5));
+dly_inc = 1.0 / dly_xfn;
+dly_fade = 0;
+dly_load = 1;
+
+@slider
+
+pp = pan_pct * 0.01;
+pan_mode == 0 ? (
+  tLL = min(1.0, 1.0 - pp);  tLR = 0.0;  tRL = 0.0;  tRR = min(1.0, 1.0 + pp);
+) : pp <= 0.0 ? (
+  tLL = 1.0 + 0.5 * pp;  tLR = 0.0;  tRL = -0.5 * pp;  tRR = 1.0 + pp;
+) : (
+  tLL = 1.0 - pp;  tLR = 0.5 * pp;  tRL = 0.0;  tRR = 1.0 - 0.5 * pp;
+);
+inv_l ? ( tLL = -tLL;  tLR = -tLR; );
+inv_r ? ( tRL = -tRL;  tRR = -tRR; );
+
+swap ? (
+  tmp = tLL;  tLL = tRL;  tRL = tmp;
+  tmp = tLR;  tLR = tRR;  tRR = tmp;
+);
+tM = gain_t(m_db);
+tS = gain_t(s_db);
+tO = gain_t(out_db);
+tW0 = mode == 0;
+tW1 = mode == 1;
+tW2 = mode == 2;
+out_ms = mode == 1;
+vuA.vu_ref(vu_ref_db);
+vuB.vu_ref(vu_ref_db);
+dly_t = min(dly_sz - 2, max(0, floor(delay_smp + delay_ms * 0.001 * srate + 0.5)));
+dly_load ? ( dly_cur = dly_t;  dly_load = 0; );
+ext_tail_size = dly_t + dly_xfn;
+
+@sample
+in0 = spl0;
+in1 = num_ch >= 2 ? spl1 : spl0;
+
+cLL = smLL.gsm(tLL);  cLR = smLR.gsm(tLR);
+cRL = smRL.gsm(tRL);  cRR = smRR.gsm(tRR);
+gM = smM.gsm(tM);  gS = smS.gsm(tS);
+gO = smO.gsm(tO);
+w0 = dz01(smW0.sm(tW0));
+w1 = dz01(smW1.sm(tW1));
+w2 = dz01(smW2.sm(tW2));
+
+xl = cLL * in0 + cRL * in1;
+xr = cLR * in0 + cRR * in1;
+xm = (xl + xr) * 0.5;
+xs = (xl - xr) * 0.5;
+
+ms_id = gM === 1.0 && gS === 1.0;
+o0l = ms_id ? xl : gM * xm + gS * xs;
+o0r = ms_id ? xr : gM * xm - gS * xs;
+
+o1m = gM * xm;
+o1s = gS * xs;
+
+ym  = gM * in0;
+ys  = gS * in1;
+dl  = ym + ys;
+dr  = ym - ys;
+o2l = cLL * dl + cRL * dr;
+o2r = cLR * dl + cRR * dr;
+
+dlL.dl_write(gO * (w0 * o0l + w1 * o1m + w2 * o2l));
+dlR.dl_write(gO * (w0 * o0r + w1 * o1s + w2 * o2r));
+
+!dly_fade && dly_t !== dly_cur ? ( dly_nxt = dly_t;  dly_fade = 1;  dly_n = 0; );
+dly_fade ? (
+  dly_n += 1;
+  dly_x = dly_n >= dly_xfn ? 1.0 : dly_n * dly_inc;
+  spl0 = (1.0 - dly_x) * dlL.dl_read(dly_cur) + dly_x * dlL.dl_read(dly_nxt);
+  spl1 = (1.0 - dly_x) * dlR.dl_read(dly_cur) + dly_x * dlR.dl_read(dly_nxt);
+  dly_x >= 1.0 ? ( dly_cur = dly_nxt;  dly_fade = 0; );
+) : (
+  spl0 = dlL.dl_read(dly_cur);
+  spl1 = dlR.dl_read(dly_cur);
+);
+
+vuA.vu_tick(abs(spl0));
+vuB.vu_tick(abs(spl1));
+
+@gfx 520 220
+
+gfx_setfont(1, "Arial", 16);
+gfx_setfont(2, "Arial", 12);
+ui_pad = 10;
+ui_y0  = ui_pad + 22;
+ui_fw  = floor((gfx_w - 3 * ui_pad) / 2);
+ui_fh  = gfx_h - ui_y0 - ui_pad;
+
+(ui_fw >= 64 && ui_fh >= 32) ? (
+  gfx_setfont(1);
+  gfx_x = ui_pad; gfx_y = ui_pad;
+  gfx_r = gfx_g = gfx_b = 0.72; gfx_a = 1.0;
+  gfx_drawstr("Utility");
+  vuA.vu_draw(ui_pad, ui_y0, ui_fw, ui_fh, 2, 1, out_ms ? "M" : "L");
+  vuB.vu_draw(2 * ui_pad + ui_fw, ui_y0, ui_fw, ui_fh, 2, 1, out_ms ? "S" : "R");
+);

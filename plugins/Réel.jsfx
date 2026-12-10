@@ -1,0 +1,260 @@
+desc:Réel
+Version: 0.1.0
+author: Théo Delecour
+tags: saturation tape distortion drive
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Réel.md
+about:
+  Réel -- tape machine: hysteresis, head bump, high shelf, wow & flutter
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Réel.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_sat.jsfx-inc
+import lib/lib_alive.jsfx-inc
+import lib/lib_gfx.jsfx-inc
+
+slider1:drive_pct=0<0,100,1>Drive (%)
+slider2:hyst_pct=0<0,100,1>Hysteresis (%)
+
+slider11:bump_db=0<0,12,0.1>Head bump (dB)
+slider12:bump_hz=40<15,160,1:log>Head bump freq (Hz)
+slider13:hftrim_db=0<-12,12,0.1>High shelf gain (dB)
+slider14:hfcorner_hz=1600<500,2500,1:log>High shelf freq (Hz)
+slider15:dubly_pct=0<0,100,1>Compander (%)
+
+slider21:wf_pct=0<0,0.5,0.005>Wow & flutter (%)
+
+slider31:out_db=0<-24,24,0.1>Output (dB)
+slider32:mix_pct=100<0,100,1>Mix (%)
+
+slider41:analog_pct=0<0,100,1>Analog (%)
+slider42:chan_id=0<0,128,1>Channel ID (0 = auto)
+slider43:hiss_on=1<0,1,1{Off,On}>Tape hiss
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+
+BUMP_Q      = 0.9;
+BUMP_COMP   = 2.0;
+HFL_CAL_HZ  = 10000.0;
+DUBLY_HZ    = 3000.0;
+DUBLY_K     = 6.0;
+DUBLY_ENVHZ = 40.0;
+HYST_DIR    = 0.5;
+
+DMAX        = 10.0;
+DC_HZ       = 8.0;
+SM_HZ       = 20.0;
+
+WOW_HZ  = 0.71;   WOW_A  = 0.0005;
+FLUT_HZ = 11.27;  FLUT_A = 0.00009;
+SCR_HZ  = 3.13;   SCR_A  = 0.0002;
+
+WF_SUMA  = WOW_A + FLUT_A + SCR_A;
+WF_SUMAF = WOW_A * WOW_HZ + FLUT_A * FLUT_HZ + SCR_A * SCR_HZ;
+WF_DMIN  = 2.0;
+
+TOL_DRIVE   = 0.06;
+TOL_HFL     = 0.10;
+XT_BLEED_DB = -55.0;
+XT_HF       = 4000.0;
+NOISE_DB    = -90.0;
+NOISE_CURVE = 0.30;
+
+LVM_WIN = 0.4;  LVM_GATE = -60.0;  LVM_RANGE = 12.0;
+
+freemem = 0;
+dl_len  = 64 + ceil(srate * 0.004);
+lineL.dl_setbuf(freemem, dl_len);  freemem += dl_len;
+lineR.dl_setbuf(freemem, dl_len);  freemem += dl_len;
+wf_maxread = dl_len - 3.0;
+
+left.hyst.hyst_set(3585.0);  right.hyst.hyst_set(3585.0);
+left.dc.onepole_set(DC_HZ);  right.dc.onepole_set(DC_HZ);
+left.dubEnv.onepole_set(DUBLY_ENVHZ);  right.dubEnv.onepole_set(DUBLY_ENVHZ);
+left.dubEnvD.onepole_set(DUBLY_ENVHZ); right.dubEnvD.onepole_set(DUBLY_ENVHZ);
+left.dubE.onepole_set(DUBLY_HZ);  right.dubE.onepole_set(DUBLY_HZ);
+left.dubD.onepole_set(DUBLY_HZ);  right.dubD.onepole_set(DUBLY_HZ);
+left.nz.nz_set(NOISE_DB);  right.nz.nz_set(NOISE_DB);
+xt.xtalk_set(XT_BLEED_DB, XT_HF);
+
+smDrL.sm_set(SM_HZ);  smDrR.sm_set(SM_HZ);
+smHyL.sm_set(SM_HZ);  smHyR.sm_set(SM_HZ);
+smBmp.sm_set(SM_HZ);  smDub.sm_set(SM_HZ);
+smMix.sm_set(SM_HZ);  smOut.sm_set(SM_HZ);
+smAn.sm_set(SM_HZ);   smNz.sm_set(SM_HZ);
+smWf.sm_set(SM_HZ);
+smHfL.sm_set(SM_HZ);  smHfR.sm_set(SM_HZ);
+
+lvm.lvm_set(LVM_WIN, LVM_GATE);  lvm.lvm_reset();
+
+sm_inited = 0;
+id_seeded = 0;
+
+@slider
+
+drive01  = drive_pct  * 0.01;
+hyst01   = hyst_pct   * 0.01;
+dubly01  = dubly_pct  * 0.01;
+mix01    = mix_pct    * 0.01;
+analog01 = analog_pct * 0.01;
+
+chan_id <= 0 ? ( chan_id = chid_next(); sliderchange(chan_id); ) : chid_seen(chan_id);
+id_seeded != chan_id ? (
+  id_seeded = chan_id;
+  id.rng_seed(chan_id);
+
+  id.tol_pair(id.rng(), id.rng(), TOL_DRIVE, 1.0);  tolDrL = id.tolA;  tolDrR = id.tolB;
+  id.tol_pair(id.rng(), id.rng(), TOL_HFL,   1.0);  tolHfL = id.tolA;  tolHfR = id.tolB;
+  wfm.wf_seed(id.rng(), id.rng(), id.rng());
+  left.nz.nz_seed(chan_id);
+  right.nz.nz_seed(chan_id + 1000003);
+);
+
+dTgt   = drive01 * drive01 * DMAX;
+hyTgt  = hyst01 * 0.5;
+
+tdL    = 1.0 + (tolDrL - 1.0) * analog01;
+tdR    = 1.0 + (tolDrR - 1.0) * analog01;
+dTgtL  = dTgt * tdL;    dTgtR  = dTgt * tdR;
+hyTgtL = hyTgt * tdL;   hyTgtR = hyTgt * tdR;
+bmpTgt = db2lin(bump_db) - 1.0;
+dubTgt = dubly01;
+outTgt = db2lin(out_db);
+nzTgt  = hiss_on;
+
+@block
+
+anB = analog01;
+bumpHz = min(max(bump_hz, 10.0), srate * 0.45);
+left.bump.hbmp_set(bumpHz, BUMP_Q);  right.bump.hbmp_set(bumpHz, BUMP_Q);
+
+hflL = min(max(hfcorner_hz * (1.0 + (tolHfL - 1.0) * anB), 20.0), srate * 0.45);
+hflR = min(max(hfcorner_hz * (1.0 + (tolHfR - 1.0) * anB), 20.0), srate * 0.45);
+left.hfl.onepole_set(hflL);  right.hfl.onepole_set(hflR);
+
+hflT  = db2lin(hftrim_db);
+xcalL = tan($pi * min(HFL_CAL_HZ, srate * 0.45) / srate) / tan($pi * hflL / srate);
+xcalR = tan($pi * min(HFL_CAL_HZ, srate * 0.45) / srate) / tan($pi * hflR / srate);
+
+hflGL = sqrt(max(hflT * hflT * (1.0 + xcalL * xcalL) - 1.0, 0.0)) / xcalL;
+hflGR = sqrt(max(hflT * hflT * (1.0 + xcalR * xcalR) - 1.0, 0.0)) / xcalR;
+
+hflMaxDb = lin2db(sqrt(1.0 + xcalL * xcalL));
+
+wfm.wf_set(WOW_HZ, WOW_A, FLUT_HZ, FLUT_A, SCR_HZ, SCR_A);
+
+wfATgt  = (wf_pct * 0.01) * WF_SUMA * srate / (2.0 * $pi * WF_SUMAF);
+wfATgt  = min(wfATgt, (wf_maxread - WF_DMIN) * 0.5);
+
+@sample
+dry0 = spl0;  dry1 = spl1;
+
+sm_inited == 0 ? (
+  sm_inited = 1;
+  smDrL.sm_reset(dTgtL);  smDrR.sm_reset(dTgtR);
+  smHyL.sm_reset(hyTgtL); smHyR.sm_reset(hyTgtR);
+  smBmp.sm_reset(bmpTgt); smDub.sm_reset(dubTgt);
+  smMix.sm_reset(mix01); smOut.sm_reset(outTgt);
+  smAn.sm_reset(analog01); smNz.sm_reset(nzTgt);
+  smWf.sm_reset(wfATgt);
+  smHfL.sm_reset(hflGL); smHfR.sm_reset(hflGR);
+);
+
+dSL = smDrL.sm(dTgtL);  dSR = smDrR.sm(dTgtR);
+hSL = smHyL.sm(hyTgtL); hSR = smHyR.sm(hyTgtR);
+bmpS = smBmp.sm(bmpTgt);  dubS = smDub.sm(dubTgt);
+mixS = smMix.sm(mix01);   outS = smOut.sm(outTgt);
+anS  = smAn.sm(analog01); nzS  = smNz.sm(nzTgt);
+wfA  = smWf.sm(wfATgt);
+
+hgL  = smHfL.sm(hflGL);   hgR = smHfR.sm(hflGR);
+
+left.hyst.hyst_amt(hSL, HYST_DIR);  right.hyst.hyst_amt(hSR, HYST_DIR);
+
+xL = dry0;  xR = dry1;
+
+dgL = max(dSL, 0.000001);  dgR = max(dSR, 0.000001);
+
+left.dubE.onepole_tick(xL);   hpEL = left.dubE.hp;
+right.dubE.onepole_tick(xR);  hpER = right.dubE.hp;
+envEL = left.dubEnv.onepole_tick(abs(hpEL));
+envER = right.dubEnv.onepole_tick(abs(hpER));
+xL += dubS * hpEL / (1.0 + DUBLY_K * envEL);
+xR += dubS * hpER / (1.0 + DUBLY_K * envER);
+
+wfDev = wfm.wf_tick(1.0) / WF_SUMA;
+wfRd  = min(wf_maxread, WF_DMIN + wfA * (1.0 + wfDev));
+lineL.dl_write(xL);  lineR.dl_write(xR);
+xL = lineL.dl_read_c(wfRd);
+xR = lineR.dl_read_c(wfRd);
+
+ycL = left.hyst.hyst_curve(xL * dgL);
+ycR = right.hyst.hyst_curve(xR * dgR);
+xL = left.hyst.hyst_inv(ycL / dgL);
+xR = right.hyst.hyst_inv(ycR / dgR);
+
+lpL = left.hfl.onepole_tick(xL);
+lpR = right.hfl.onepole_tick(xR);
+xL = lpL + hgL * left.hfl.hp;
+xR = lpR + hgR * right.hfl.hp;
+
+xL = left.bump.hbmp_tick(xL, bmpS, BUMP_COMP);
+xR = right.bump.hbmp_tick(xR, bmpS, BUMP_COMP);
+
+left.dubD.onepole_tick(xL);   hpDL = left.dubD.hp;
+right.dubD.onepole_tick(xR);  hpDR = right.dubD.hp;
+envDL = left.dubEnvD.onepole_tick(abs(hpDL));
+envDR = right.dubEnvD.onepole_tick(abs(hpDR));
+xL -= dubS * hpDL / (1.0 + DUBLY_K * envDL);
+xR -= dubS * hpDR / (1.0 + DUBLY_K * envDR);
+
+xL -= left.dc.onepole_tick(xL);
+xR -= right.dc.onepole_tick(xR);
+
+noiseAmt = anS ^ NOISE_CURVE;
+xL += left.nz.nz_tick() * noiseAmt * nzS;
+xR += right.nz.nz_tick() * noiseAmt * nzS;
+
+xt.xtalk_tick(xL, xR);
+xL = xL + (xt.outL - xL) * anS;
+xR = xR + (xt.outR - xR) * anS;
+
+wetL = xL * outS;  wetR = xR * outS;
+spl0 = dry0 + (wetL - dry0) * mixS;
+spl1 = dry1 + (wetR - dry1) * mixS;
+
+lvm.lvm_tick(dry0, dry1, spl0, spl1);
+
+@gfx 460 118
+gfx_setfont(1, "Arial", 16);
+pad = 12;
+gfx_r = gfx_g = gfx_b = 0.80; gfx_a = 1.0;
+gfx_x = pad; gfx_y = pad;
+gfx_drawstr("Reel");
+
+gfx_r = gfx_g = gfx_b = 0.55;
+gfx_x = pad; gfx_y = pad + 28;
+gfx_drawstr("HF plateau "); gfx_drawnumber(lin2db(max(hflGL, 0.000001)), 1);
+gfx_drawstr(" dB   max cut "); gfx_drawnumber(hflMaxDb, 1); gfx_drawstr(" dB @ 10 kHz");
+gfx_x = pad; gfx_y = pad + 48;
+gfx_drawstr("W&F delay "); gfx_drawnumber((WF_DMIN + wfA) * 1000.0 / srate, 3);
+gfx_drawstr(" ms mean");
+
+lvy = max(pad + 74, gfx_h - 32);
+gfx_r = gfx_g = gfx_b = 0.85; gfx_a = 1.0;
+gfx_x = pad; gfx_y = lvy + 2;
+gfx_drawstr("Match ");
+lvm.active ? (
+  lvm.db >= 0 ? gfx_drawstr("+");
+  gfx_drawnumber(lvm.db, 1);  gfx_drawstr(" dB");
+) : gfx_drawstr("--");
+gfxm_delta_bar(pad + 96, lvy, gfx_w - 2*pad - 96, 16, lvm.db, LVM_RANGE, lvm.active);

@@ -1,0 +1,255 @@
+desc:Bus Express
+Version: 0.1.0
+author: Théo Delecour
+tags: compressor dynamics glue bus
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Bus Express.md
+about:
+  Bus Express -- bus compressor with two glue models
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Bus Express.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_dynamics.jsfx-inc
+import lib/lib_alive.jsfx-inc
+import lib/lib_gfx.jsfx-inc
+
+slider1:threshold_db=-20<-60,0,0.1>Threshold (dB)
+slider2:ratio=1.2<1,4,0.01:log>Ratio
+slider3:knee_db=6<0,24,0.1>Knee (dB)
+slider4:attack_ms=10<0.1,100,0.01:log>Attack (ms)
+slider5:release_ms=150<50,1000,1:log>Release (ms)
+slider6:rel_mode=0<0,1,1{Glue,Auto}>Release mode
+
+slider11:sc_hpf_hz=80<20,500,1:log>SC HPF (Hz)
+slider12:msmode=0<0,1,1{L/R,Mid-Side}>Channels
+slider13:link_pct=100<0,100,1>Stereo link (%)
+
+slider21:makeup_db=0<-12,24,0.1>Makeup (dB)
+slider22:mix_pct=100<0,100,1>Mix (%)
+
+slider31:analog_pct=0<0,100,1>Analog (%)
+slider32:chan_id=0<0,128,1>Channel ID (0 = auto)
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+overallscale = srate / 44100.0;
+freemem = 0;
+
+ext_tail_size = -1;
+
+ext_gr_meter  = 0.0;
+
+SSL_FAST  = 0.3525;
+SSL_SLOW  = 0.6188;
+SSL_CHG   = 14.468;
+SAG_THR_DB    = 1.5;
+SAG_RATIO     = 0.075;
+TOL_GR        = 0.06;
+DRIFT_DB      = 0.30;
+DRIFT_HZ      = 0.08;
+
+XT_BLEED_DB   = -55.0;
+XT_HF         = 4000.0;
+MS_ENC = 1.0 / sqrt(2.0);
+LVM_WIN = 0.4;  LVM_GATE = -60.0;  LVM_RANGE = 12.0;
+
+chA.ssl.grsm_reset();  chB.ssl.grsm_reset();
+chA.fbprev = 0.0;  chB.fbprev = 0.0;
+chA.gapp = 1.0;  chB.gapp = 1.0;
+
+FADE_N = max(1.0, floor(0.010 * srate));
+lastmode = -1;  lastms = -1;  switch_arm = 0;  fadectr = 0;
+gfreezeA = 1.0;  gfreezeB = 1.0;
+
+smThr.sm_set(); smRatio.sm_set(); smKnee.sm_set(); smMk.sm_set();
+smMix.sm_set(); smBlend.sm_set(); smAnalog.sm_set();
+analogS = analog_pct / 100.0;
+
+sagcmp.sag_set(0.005, 0.200, 1.0, 5.0);
+
+driftLfoA.lfo_set(DRIFT_HZ);  driftLfoB.lfo_set(lfo_hz_b(DRIFT_HZ));
+
+xt.xtalk_set(XT_BLEED_DB, XT_HF);
+sagDev = 0.0;  driftGainA = 1.0;  driftGainB = 1.0;  lfo_seeded = 0;
+
+grm.grp_init(30.0);
+
+CLS_SPAN   = 6.0;
+HIST_COLS  = 480;
+HIST_WIN   = 3.0;
+HIST_FLOOR = -72.0;
+histbuf = freemem; freemem += 2 * HIST_COLS;
+tsm.tsc_setbuf(histbuf, HIST_COLS, HIST_WIN);
+
+lvm.lvm_set(LVM_WIN, LVM_GATE);  lvm.lvm_reset();
+
+function bc_gain(det)
+  local(det_db, khalf, over, run, gr_glue, gr_auto, g_glue, g_auto, gsel) (
+  det_db = lin2db(det);
+  khalf  = knee_s * 0.5;
+
+  over    = max(0.0, det_db - thr_db_s + khalf);
+  run     = this.ov.env_ar(over, atkc, relc);
+  gr_glue = comp_gain_db_fb(thr_db_s + run - khalf, thr_db_s, ratio_s, knee_s);
+  g_glue  = db2lin(gr_glue);
+
+  gr_auto = comp_gain_db_fb(det_db, thr_db_s, ratio_s, knee_s);
+  g_auto  = db2lin(this.ssl.grsm_ssl_db(gr_auto));
+  gsel = rel_mode ? g_auto : g_glue;
+  gsel += DENORM;
+  gsel;
+);
+
+@slider
+analog01 = analog_pct / 100.0;
+
+(rel_mode != lastmode || msmode != lastms) ? (
+  switch_arm = 1;  lastmode = rel_mode;  lastms = msmode;
+);
+
+chan_id <= 0 ? ( chan_id = chid_next(); sliderchange(chan_id); ) : chid_seen(chan_id);
+id.rng_seed(chan_id);
+
+tolp.tol_pair(id.rng(), id.rng(), 1.0, 1.0);
+tolRandA = tolp.tolA - 1.0;
+tolRandB = tolp.tolB - 1.0;
+!lfo_seeded ? (
+  driftLfoA.lfo_seed(id.rng());  driftLfoB.lfo_seed(id.rng());
+  lfo_seeded = 1;
+);
+
+mk_lin_t = db2lin(makeup_db);
+mix01_t  = mix_pct / 100.0;
+blend_t  = link_pct / 100.0;
+
+@block
+
+ext_gr_meter = -grm.grp_take_hold();
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+atk_s = attack_ms * 0.001;
+rel_s = release_ms * 0.001;
+
+atkc = sec2coef(atk_s);
+relc = sec2coef(rel_s);
+
+chA.ssl.grsm_ssl_set(atk_s, SSL_FAST, SSL_SLOW, SSL_CHG);
+chB.ssl.grsm_ssl_set(atk_s, SSL_FAST, SSL_SLOW, SSL_CHG);
+
+chA.hpf.svf_set(sc_hpf_hz, 0.707);   chB.hpf.svf_set(sc_hpf_hz, 0.707);
+
+driftGainA = db2lin(DRIFT_DB * analogS * driftLfoA.lfo_tick());
+driftGainB = db2lin(DRIFT_DB * analogS * driftLfoB.lfo_tick());
+
+@sample
+
+thr_db_s  = smThr.sm(threshold_db);
+ratio_s   = smRatio.sm(ratio);
+knee_s    = smKnee.sm(knee_db);
+mk_lin_s  = smMk.sm(mk_lin_t);
+mix_s     = smMix.sm(mix01_t);
+blend_s   = smBlend.sm(blend_t);
+analogS   = smAnalog.sm(analog01);
+
+dryL = spl0; dryR = spl1;
+
+msmode ? ( inA = (dryL + dryR) * MS_ENC;  inB = (dryL - dryR) * MS_ENC; )
+       : ( inA = dryL;  inB = dryR; );
+
+dsrcA = chA.fbprev;
+dsrcB = chB.fbprev;
+
+chA.hpf.svf_tick(dsrcA);  hpA = chA.hpf.hp;  powA = hpA * hpA;
+chB.hpf.svf_tick(dsrcB);  hpB = chB.hpf.hp;  powB = hpB * hpB;
+
+psA = chA.rms.env_ar(powA, atkc, relc);
+psB = chB.rms.env_ar(powB, atkc, relc);
+
+sharedPow = (psA + psB) * DET_NORM;
+sagDev = sagcmp.sag_tick01(sqrt(max(0.0, sharedPow)));
+thr_db_s = thr_db_s - SAG_THR_DB * sagDev * analogS;
+ratio_s  = ratio_s * (1.0 + SAG_RATIO * sagDev * analogS);
+
+detA = sqrt(max(0.0, blend_s * sharedPow + (1.0 - blend_s) * psA)) * driftGainA;
+detB = sqrt(max(0.0, blend_s * sharedPow + (1.0 - blend_s) * psB)) * driftGainB;
+
+gA = chA.bc_gain(detA);
+gB = chB.bc_gain(detB);
+
+tolGRa = 1.0 + tolRandA * TOL_GR * analogS;
+tolGRb = 1.0 + tolRandB * TOL_GR * analogS;
+tolGRa != 1.0 ? gA = db2lin(lin2db(gA) * tolGRa);
+tolGRb != 1.0 ? gB = db2lin(lin2db(gB) * tolGRb);
+
+switch_arm ? (
+  gfreezeA = chA.gapp;  gfreezeB = chB.gapp;  fadectr = FADE_N;  switch_arm = 0;
+);
+fadectr > 0 ? (
+  xf = 1.0 - fadectr / FADE_N;
+  gA = gfreezeA + xf * (gA - gfreezeA);
+  gB = gfreezeB + xf * (gB - gfreezeB);
+  fadectr -= 1;
+);
+chA.gapp = gA;  chB.gapp = gB;
+
+compA = inA * gA;  compB = inB * gB;
+chA.fbprev = compA;  chB.fbprev = compB;
+
+outA = (1.0 - mix_s) * inA + mix_s * mk_lin_s * compA;
+outB = (1.0 - mix_s) * inB + mix_s * mk_lin_s * compB;
+
+msmode ? ( spl0 = (outA + outB) * MS_ENC;  spl1 = (outA - outB) * MS_ENC; )
+       : ( spl0 = outA;                    spl1 = outB; );
+
+xt.xtalk_tick(spl0, spl1);
+spl0 += (xt.outL - spl0) * analogS;
+spl1 += (xt.outR - spl1) * analogS;
+
+redA = -lin2db(gA);  redA < 0.0 ? redA = 0.0;
+redB = -lin2db(gB);  redB < 0.0 ? redB = 0.0;
+red = max(redA, redB);
+grm.grp_tick(red);
+
+det_mx = max(detA, detB);
+cls = (lin2db(det_mx) - thr_db_s) / CLS_SPAN;
+cls > 1.0 ? cls = 1.0 : (cls < -1.0 ? cls = -1.0);
+tsm.tsc_tick(det_mx, cls);
+
+lvm.lvm_tick(dryL, dryR, spl0, spl1);
+
+@gfx 480 380
+gfx_setfont(2, "Arial", 12);
+gfx_setfont(1, "Arial", 16);
+pad = 12;
+
+gfx_r = 0.35; gfx_g = 0.72; gfx_b = 0.95; gfx_a = 1.0;
+gfx_x = pad; gfx_y = pad;
+gfx_drawstr("BusComp");
+
+hy = 42; hh = 74;
+tsm.tsc_draw(pad, hy, gfx_w - 2*pad, hh, HIST_FLOOR, 0.95, 0.60, 0.20, 0.30, 0.62, 0.90);
+
+lvy = gfx_h - 32;
+scx = pad; scy = hy + hh + 6; scw = gfx_w - 2*pad; sch = max(24, lvy - 8 - scy);
+grm.grp_draw(scx, scy, scw, sch, 0.30, 0.72, 0.62, 2);
+
+gfx_r = gfx_g = gfx_b = 0.85; gfx_a = 1.0;
+gfx_x = pad; gfx_y = lvy + 2;
+gfx_drawstr("Match ");
+lvm.active ? (
+  lvm.db >= 0 ? gfx_drawstr("+");
+  gfx_drawnumber(lvm.db, 1);  gfx_drawstr(" dB");
+) : gfx_drawstr("--");
+gfxm_delta_bar(pad + 96, lvy, gfx_w - 2*pad - 96, 16, lvm.db, LVM_RANGE, lvm.active);

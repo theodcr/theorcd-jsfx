@@ -1,0 +1,311 @@
+desc:EQ Passif
+Version: 0.1.0
+author: Théo Delecour
+tags: eq saturation pultec bus
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/EQ Passif.md
+about:
+  EQ Passif -- saturating three-band passive parallel EQ
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/EQ Passif.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_sat.jsfx-inc
+import lib/lib_alive.jsfx-inc
+import lib/lib_gfx.jsfx-inc
+import lib/lib_spectrum.jsfx-inc
+
+slider1:lo_hz=100<20,400,1:log>Low shelf freq (Hz)
+slider2:lo_db=0<-12,12,0.1>Low shelf gain (dB)
+slider3:lo_dip=0<0,1,1{Off,On}>Low shelf dip
+
+slider11:mid_hz=1000<200,8000,1:log>Mid freq (Hz)
+slider12:mid_db=0<-12,12,0.1>Mid gain (dB)
+slider13:mid_bw=0<0,1,1{Wide,Narrow}>Mid bandwidth
+
+slider21:hi_hz=8000<1000,18000,10:log>High shelf freq (Hz)
+slider22:hi_db=0<-12,12,0.1>High shelf gain (dB)
+
+slider31:drive_db=0<0,18,0.1>Drive (dB)
+slider32:out_db=0<-12,12,0.1>Output (dB)
+
+slider41:analog_pct=0<0,100,1>Analog (%)
+slider42:chan_id=0<0,128,1>Channel ID (0 = auto)
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+DIP_MULT = 3.0;
+DIP_GAIN = 0.6;
+DC_HZ    = 10.0;
+
+HS_SLEW  = 0.25;
+SLEW_EPS = 0.001;
+
+GAIN_SAG = 0.15;
+BIAS_MAX = 0.375;
+GN_LO    = 1.3;
+
+MID_DRIFT = 0.01;
+MID_DRIFT_HZ = 0.07;
+
+TOL_FREQ  = 0.005;
+TOL_GAIN  = 0.06;
+TOL_DRIVE = 0.06;
+XT_BLEED_DB = -55.0;
+
+XT_HF       = 4000.0;
+LVM_WIN = 0.4;  LVM_GATE = -60.0;  LVM_RANGE = 12.0;
+
+oscale = srate / 44100.0;
+
+left.loDc.onepole_set(DC_HZ);   right.loDc.onepole_set(DC_HZ);
+left.midDc.onepole_set(DC_HZ);  right.midDc.onepole_set(DC_HZ);
+left.hiDc.onepole_set(DC_HZ);   right.hiDc.onepole_set(DC_HZ);
+
+left.hiSlew.slew_set(0.0, oscale);  right.hiSlew.slew_set(0.0, oscale);
+
+sagm.sag_set(0.005, 0.200, 1.0, 5.0);
+
+xt.xtalk_set(XT_BLEED_DB, XT_HF);
+
+smGloL.sm_set();  smGloR.sm_set();
+smGmidL.sm_set(); smGmidR.sm_set();
+smGhiL.sm_set();  smGhiR.sm_set();
+smDrL.sm_set(); smDrR.sm_set(); smOut.sm_set();
+smDip.sm_set();
+smAn.sm_set();
+smQmidL.sm_set(); smQmidR.sm_set();
+
+midLfoL.lfo_set(MID_DRIFT_HZ);  midLfoR.lfo_set(lfo_hz_b(MID_DRIFT_HZ));
+
+lvm.lvm_set(LVM_WIN, LVM_GATE);  lvm.lvm_reset();
+
+SPA_FFT   = 8192;
+SPA_COLS  = 1024;
+SPA_FLOOR = -90.0;
+SPA_CEIL  = 0.0;
+SPA_TILT  = 4.5;
+SPA_PIVOT = 1000.0;
+SPA_DECAY = 0.35;
+CURVE_TOP = 18.0;
+CURVE_BOT = -18.0;
+UI_FMIN   = 20.0;
+UI_FMAX   = 20000.0;
+
+freemem  = 0;
+spabuf   = freemem; freemem += 2 * SPA_FFT + SPA_FFT / 2 + 1 + SPA_COLS;
+curvebuf = freemem; freemem += SPA_COLS;
+spa.spa_setbuf(spabuf, SPA_FFT, SPA_COLS);
+spa.spa_set(SPA_FLOOR, SPA_CEIL, SPA_TILT, SPA_PIVOT, SPA_DECAY);
+
+ui_dirty = 1;
+ui_cols_last = 0;
+
+lfo_seeded = 0;
+
+@slider
+ui_dirty = 1;
+
+analog01 = analog_pct / 100.0;
+
+chan_id <= 0 ? ( chan_id = chid_next(); sliderchange(chan_id); ) : chid_seen(chan_id);
+id.rng_seed(chan_id);
+
+tolp.tol_pair(id.rng(), id.rng(), TOL_FREQ,  analog01);  tf_loL  = tolp.tolA;  tf_loR  = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_FREQ,  analog01);  tf_hiL  = tolp.tolA;  tf_hiR  = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_GAIN,  analog01);  tg_loL  = tolp.tolA;  tg_loR  = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_GAIN,  analog01);  tg_hiL  = tolp.tolA;  tg_hiR  = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_DRIVE, analog01);  td_L    = tolp.tolA;  td_R    = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_FREQ,  analog01);  tf_midL = tolp.tolA;  tf_midR = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_GAIN,  analog01);  tg_midL = tolp.tolA;  tg_midR = tolp.tolB;
+
+!lfo_seeded ? (
+  midLfoL.lfo_seed(id.rng());
+  midLfoR.lfo_seed(id.rng());
+  lfo_seeded = 1;
+);
+
+nyq = srate * 0.45;
+lo_fL = min(lo_hz * tf_loL, nyq);
+lo_fR = min(lo_hz * tf_loR, nyq);
+dip_fL = min(lo_fL * DIP_MULT, nyq);
+dip_fR = min(lo_fR * DIP_MULT, nyq);
+hi_fL = min(hi_hz * tf_hiL, nyq);
+hi_fR = min(hi_hz * tf_hiR, nyq);
+
+mid_fbL = min(mid_hz * tf_midL, nyq);
+mid_fbR = min(mid_hz * tf_midR, nyq);
+mid_q = mid_bw ? 1.5 : 0.7;
+
+left.lo.onepole_set(lo_fL);   right.lo.onepole_set(lo_fR);
+left.dp.onepole_set(dip_fL);  right.dp.onepole_set(dip_fR);
+left.hi.onepole_set(hi_fL);   right.hi.onepole_set(hi_fR);
+
+left.mid.svf_set(mid_fbL, mid_q);   right.mid.svf_set(mid_fbR, mid_q);
+
+g_lo_t = db2lin(lo_db) - 1.0;
+g_mid_t = db2lin(mid_db) - 1.0;
+g_hi_t = db2lin(hi_db) - 1.0;
+g_loL_t  = g_lo_t  * tg_loL;   g_loR_t  = g_lo_t  * tg_loR;
+g_midL_t = g_mid_t * tg_midL;  g_midR_t = g_mid_t * tg_midR;
+g_hiL_t  = g_hi_t  * tg_hiL;   g_hiR_t  = g_hi_t  * tg_hiR;
+
+dr_tL = (db2lin(drive_db) - 1.0) * td_L;
+dr_tR = (db2lin(drive_db) - 1.0) * td_R;
+
+out_t = db2lin(out_db);
+
+dipG = (lo_dip && lo_db > 0.0) ? DIP_GAIN : 0.0;
+
+@block
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+midDrL = 1.0 + MID_DRIFT * analog01 * midLfoL.lfo_tick();
+midDrR = 1.0 + MID_DRIFT * analog01 * midLfoR.lfo_tick();
+left.mid.svf_set(min(mid_fbL * midDrL, nyq), mid_q);
+right.mid.svf_set(min(mid_fbR * midDrR, nyq), mid_q);
+
+@sample
+dryL = spl0; dryR = spl1;
+
+spa.spa_tick((dryL + dryR) * DET_NORM);
+
+anS  = smAn.sm(analog01);
+dipS = smDip.sm(dipG);
+
+left.mid.svf_setQ(smQmidL.smg(mid_q));
+right.mid.svf_setQ(smQmidR.smg(mid_q));
+
+left.lo.onepole_tick(dryL);  right.lo.onepole_tick(dryR);
+left.dp.onepole_tick(dryL);  right.dp.onepole_tick(dryR);
+left.mid.svf_tick(dryL);     right.mid.svf_tick(dryR);
+left.hi.onepole_tick(dryL);  right.hi.onepole_tick(dryR);
+
+midNormL = left.mid.bp * left.mid.k;
+midNormR = right.mid.bp * right.mid.k;
+
+dev = sagm.sag_tick01((abs(dryL) + abs(dryR)) * DET_NORM);
+
+drLS  = smDrL.sm(dr_tL);
+drRS  = smDrR.sm(dr_tR);
+outS  = smOut.sm(out_t);
+
+dgL = min(drLS, 1.0);   dgR = min(drRS, 1.0);
+slewAmtL = HS_SLEW * dgL;   slewAmtL < SLEW_EPS ? slewAmtL = 0.0;
+slewAmtR = HS_SLEW * dgR;   slewAmtR < SLEW_EPS ? slewAmtR = 0.0;
+left.hiSlew.slew_set(slewAmtL, oscale);
+right.hiSlew.slew_set(slewAmtR, oscale);
+
+sagFac = 1.0 - GAIN_SAG * anS * dev;
+gLoL  = smGloL.sm(g_loL_t)   * sagFac;   gLoR  = smGloR.sm(g_loR_t)   * sagFac;
+gMidL = smGmidL.sm(g_midL_t) * sagFac;   gMidR = smGmidR.sm(g_midR_t) * sagFac;
+gHiL  = smGhiL.sm(g_hiL_t)   * sagFac;   gHiR  = smGhiR.sm(g_hiR_t)   * sagFac;
+
+sagBias = BIAS_MAX * anS * dev;
+
+loLinL = gLoL * (left.lo.lp  * (1.0 + dipS) - dipS * left.dp.lp);
+loLinR = gLoR * (right.lo.lp * (1.0 + dipS) - dipS * right.dp.lp);
+loSatL = tube_shape(loLinL, drLS, sagBias * dgL, GN_LO);
+loSatR = tube_shape(loLinR, drRS, sagBias * dgR, GN_LO);
+left.loDc.onepole_tick(loSatL - loLinL);    loSatL = loLinL + left.loDc.hp;
+right.loDc.onepole_tick(loSatR - loLinR);   loSatR = loLinR + right.loDc.hp;
+
+midLinL = gMidL * midNormL;
+midLinR = gMidR * midNormR;
+midSatL = sat_shape(midLinL, drLS, sagBias * dgL);
+midSatR = sat_shape(midLinR, drRS, sagBias * dgR);
+left.midDc.onepole_tick(midSatL - midLinL);   midSatL = midLinL + left.midDc.hp;
+right.midDc.onepole_tick(midSatR - midLinR);  midSatR = midLinR + right.midDc.hp;
+
+hiLinL = gHiL * left.hi.hp;
+hiLinR = gHiR * right.hi.hp;
+hiSatL = left.hiSlew.slew_tick(sat_shape(hiLinL, drLS, sagBias * dgL));
+hiSatR = right.hiSlew.slew_tick(sat_shape(hiLinR, drRS, sagBias * dgR));
+left.hiDc.onepole_tick(hiSatL - hiLinL);    hiSatL = hiLinL + left.hiDc.hp;
+right.hiDc.onepole_tick(hiSatR - hiLinR);   hiSatR = hiLinR + right.hiDc.hp;
+
+spl0 = (dryL + loSatL + midSatL + hiSatL) * outS;
+spl1 = (dryR + loSatR + midSatR + hiSatR) * outS;
+
+xt.xtalk_tick(spl0, spl1);
+spl0 += (xt.outL - spl0) * anS;
+spl1 += (xt.outR - spl1) * anS;
+
+lvm.lvm_tick(dryL, dryR, spl0, spl1);
+
+@gfx 560 330
+
+gfx_setfont(1, "Arial", 16);
+gfx_setfont(2, "Arial", 12);
+gfx_setfont(1);
+ui_pad = 12;
+ui_px = ui_pad;
+ui_py = ui_pad + 22;
+ui_pw = gfx_w - 2 * ui_pad;
+ui_ph = gfx_h - ui_py - ui_pad - 26;
+
+gfx_r = gfx_g = gfx_b = 0.72; gfx_a = 1.0;
+gfx_x = ui_pad; gfx_y = ui_pad;
+gfx_drawstr("DeskEQ");
+
+(ui_pw >= 16 && ui_ph >= 16) ? (
+  gfx_r = 0.09; gfx_g = 0.09; gfx_b = 0.11; gfx_a = 1.0;
+  gfx_rect(ui_px, ui_py, ui_pw, ui_ph);
+
+  spa.spa_grid(ui_px, ui_py, ui_pw, ui_ph, UI_FMIN, UI_FMAX, 2);
+  spa.spa_draw(ui_px, ui_py, ui_pw, ui_ph, UI_FMIN, UI_FMAX, 0.38, 0.72, 0.95);
+
+  spa.spa_axis(ui_pw, UI_FMIN, UI_FMAX);
+  ui_cols = spa.cols;
+  (ui_dirty || ui_cols != ui_cols_last) ? (
+    ui_dirty = 0;
+    ui_cols_last = ui_cols;
+
+    ui_nyq = srate * 0.45;
+    ui.lo.onepole_set(min(lo_hz, ui_nyq));
+    ui.dp.onepole_set(min(lo_hz * DIP_MULT, ui_nyq));
+    ui.hi.onepole_set(min(hi_hz, ui_nyq));
+    ui.mid.svf_set(min(mid_hz, ui_nyq), mid_q);
+
+    ui_c = 0;
+    loop(ui_cols,
+      ui_fc = spa.spa_hz(ui_c);
+      ui_w  = 2.0 * $pi * ui_fc / srate;
+      ui.lo.onepole_resp(ui_w);
+      ui.dp.onepole_resp(ui_w);
+      ui.hi.onepole_resp(ui_w);
+      ui.mid.svf_resp(ui_w);
+      ui_re = 1.0 + g_lo_t  * (ui.lo.rlp * (1.0 + dipG) - dipG * ui.dp.rlp)
+                  + g_mid_t * ui.mid.k * ui.mid.rbp
+                  + g_hi_t  * ui.hi.rhp;
+      ui_im =       g_lo_t  * (ui.lo.ilp * (1.0 + dipG) - dipG * ui.dp.ilp)
+                  + g_mid_t * ui.mid.k * ui.mid.ibp
+                  + g_hi_t  * ui.hi.ihp;
+      curvebuf[ui_c] = 10.0 * log10(max(ui_re * ui_re + ui_im * ui_im, DENORM));
+      ui_c += 1;
+    );
+  );
+  spq_db_curve(curvebuf, ui_cols, ui_px, ui_py, ui_pw, ui_ph,
+               CURVE_TOP, CURVE_BOT, 0.95, 0.62, 0.25, 0);
+
+  ui_lvy = ui_py + ui_ph + 6;
+  gfx_r = gfx_g = gfx_b = 0.85; gfx_a = 1.0;
+  gfx_x = ui_pad; gfx_y = ui_lvy + 2;
+  gfx_drawstr("Match ");
+  lvm.active ? (
+    lvm.db >= 0 ? gfx_drawstr("+");
+    gfx_drawnumber(lvm.db, 1);  gfx_drawstr(" dB");
+  ) : gfx_drawstr("--");
+  gfxm_delta_bar(ui_pad + 96, ui_lvy, gfx_w - 2*ui_pad - 96, 16, lvm.db, LVM_RANGE, lvm.active);
+);

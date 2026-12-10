@@ -1,0 +1,384 @@
+// lib_gfx.jsfx-inc -- part of TheoRCD JSFX, by Théo Delecour.
+// https://github.com/theodcr/theorcd-jsfx -- released under GPLv3.
+// NoIndex: true
+@init
+
+function mtr_reset() instance(disp, peak, holdc) ( disp = 0.0; peak = 0.0; holdc = 0.0; );
+
+function mtr_set(atk_s, rel_s, hold_s) instance(atk_c, rel_c, hold_n) (
+  atk_c  = sec2coef(atk_s);
+  rel_c  = sec2coef(rel_s);
+  hold_n = hold_s * srate;
+);
+
+function mtr_tick(x) instance(atk_c, rel_c, hold_n, disp, peak, holdc) (
+  x > disp ? disp = x + atk_c * (disp - x)
+           : disp = x + rel_c * (disp - x);
+  disp += DENORM;
+  x >= peak ? ( peak = x; holdc = hold_n; )
+            : ( holdc > 0 ? holdc -= 1 : peak = rel_c * peak + DENORM );
+  disp;
+);
+
+function mtrb_reset() instance(disp, pkp, pkn, hcp, hcn) (
+  disp = 0.0; pkp = 0.0; pkn = 0.0; hcp = 0.0; hcn = 0.0;
+);
+
+function mtrb_set(atk_s, rel_s, hold_s) instance(atk_c, rel_c, hold_n) (
+  atk_c  = sec2coef(atk_s);
+  rel_c  = sec2coef(rel_s);
+  hold_n = hold_s * srate;
+);
+
+function mtrb_tick(x) instance(atk_c, rel_c, hold_n, disp, pkp, pkn, hcp, hcn)
+  local(kc) (
+  kc = abs(x) > abs(disp) ? atk_c : rel_c;
+  disp = x + kc * (disp - x);
+  disp += DENORM;
+  x >= pkp ? ( pkp = x; hcp = hold_n; )
+           : ( hcp > 0 ? hcp -= 1 : pkp = rel_c * pkp + DENORM );
+  x <= pkn ? ( pkn = x; hcn = hold_n; )
+           : ( hcn > 0 ? hcn -= 1 : pkn = rel_c * pkn + DENORM );
+  disp;
+);
+
+function gfxm_cbar(bx, by, bw, bh, frac, pkpfrac, pknfrac, r, g, b)
+  local(f, pp, pn, cx, hw, tx) (
+  f  = frac    < -1.0 ? -1.0 : (frac    > 1.0 ? 1.0 : frac);
+  pp = pkpfrac <  0.0 ?  0.0 : (pkpfrac > 1.0 ? 1.0 : pkpfrac);
+  pn = pknfrac >  0.0 ?  0.0 : (pknfrac < -1.0 ? -1.0 : pknfrac);
+  cx = bx + bw * 0.5;
+  hw = bw * 0.5;
+  gfx_r = 0.16; gfx_g = 0.16; gfx_b = 0.18; gfx_a = 1.0;
+  gfx_rect(bx, by, bw, bh);
+  gfx_r = r; gfx_g = g; gfx_b = b;
+  f >= 0.0 ? gfx_rect(cx, by, f * hw, bh)
+           : gfx_rect(cx + f * hw, by, -f * hw, bh);
+  gfx_a = 0.85;
+  pp > 0.0 ? ( tx = cx + pp * hw; gfx_rect(tx - 1.0, by, 2.0, bh); );
+  pn < 0.0 ? ( tx = cx + pn * hw; gfx_rect(tx - 1.0, by, 2.0, bh); );
+  gfx_r = 0.85; gfx_g = 0.85; gfx_b = 0.90; gfx_a = 1.0;
+  gfx_rect(cx - 1.0, by - 2.0, 2.0, bh + 4.0);
+);
+
+function gfxm_bar(bx, by, bw, bh, frac, pkfrac, r, g, b) local(f, pk, pkx) (
+  f  = frac   < 0.0 ? 0.0 : (frac   > 1.0 ? 1.0 : frac);
+  pk = pkfrac < 0.0 ? 0.0 : (pkfrac > 1.0 ? 1.0 : pkfrac);
+  gfx_r = 0.16; gfx_g = 0.16; gfx_b = 0.18; gfx_a = 1.0;
+  gfx_rect(bx, by, bw, bh);
+  gfx_r = r; gfx_g = g; gfx_b = b;
+  gfx_rect(bx, by, bw * f, bh);
+  pk > 0.0 ? (
+    pkx = bx + bw * pk;
+    gfx_r = 0.95; gfx_g = 0.95; gfx_b = 0.98;
+    gfx_rect(pkx - 1.0, by, 2.0, bh);
+  );
+);
+
+function lvm_set(win_s, gate_db) instance(k, gpow, decim) (
+  k     = 1.0 - exp(-1.0 / (max(win_s, 0.001) * srate));
+  gpow  = db2lin(gate_db);  gpow = gpow * gpow;
+  decim = max(1.0, floor(srate * 0.02));
+);
+
+function lvm_reset() instance(ipow, opow, db, cnt, active) (
+  ipow = 0.0; opow = 0.0; db = 0.0; cnt = 0; active = 0;
+);
+
+function lvm_tick(inl, inr, outl, outr)
+  instance(ipow, opow, db, k, gpow, cnt, decim, active) (
+  ipow += ((inl  * inl  + inr  * inr ) * 0.5 - ipow) * k;
+  opow += ((outl * outl + outr * outr) * 0.5 - opow) * k;
+  ipow += DENORM;  opow += DENORM;
+  cnt += 1;
+  cnt >= decim ? (
+    cnt = 0;
+    active = ipow >= gpow;
+    active ? db = 10.0 * log10(opow / ipow);
+  );
+  db;
+);
+
+function gfxm_delta_bar(bx, by, bw, bh, val_db, range_db, act)
+  local(f, cx, fw, mag) (
+  f = val_db / range_db;
+  f = f < -1.0 ? -1.0 : (f > 1.0 ? 1.0 : f);
+  gfx_r = 0.16; gfx_g = 0.16; gfx_b = 0.18; gfx_a = 1.0;
+  gfx_rect(bx, by, bw, bh);
+  mag = abs(val_db);
+  mag < 0.5 ? ( gfx_r = 0.25; gfx_g = 0.80; gfx_b = 0.45; )
+  : mag < 2.0 ? ( gfx_r = 0.90; gfx_g = 0.75; gfx_b = 0.25; )
+  : ( gfx_r = 0.90; gfx_g = 0.35; gfx_b = 0.30; );
+  gfx_a = act ? 1.0 : 0.30;
+  cx = bx + bw * 0.5;
+  fw = abs(f) * bw * 0.5;
+  f >= 0.0 ? gfx_rect(cx, by, fw, bh)
+           : gfx_rect(cx - fw, by, fw, bh);
+  gfx_r = 0.85; gfx_g = 0.85; gfx_b = 0.90; gfx_a = 1.0;
+  gfx_rect(cx - 1.0, by - 2.0, 2.0, bh + 4.0);
+);
+
+function grsc_setbuf(base, cols, win_s) instance(buf, sz, decim, wr, acc, cnt) (
+  buf   = base;
+  sz    = cols;
+  decim = max(1.0, floor(srate * win_s / cols));
+  wr    = 0; acc = 0.0; cnt = 0;
+  memset(base, 0.0, cols);
+);
+
+function grsc_tick(red_db) instance(buf, sz, decim, wr, acc, cnt) (
+  red_db > acc ? acc = red_db;
+  cnt += 1;
+  cnt >= decim ? (
+    buf[wr] = acc;
+    wr += 1; wr >= sz ? wr = 0;
+    acc = 0.0; cnt = 0;
+  );
+);
+
+function grsc_draw(bx, by, bw, bh, max_db, r, g, b, font)
+  instance(buf, sz, wr)
+  local(gl, gy, k, idx, v, ofont, dw, mw, th, lstep) (
+  gfx_r = 0.10; gfx_g = 0.10; gfx_b = 0.12; gfx_a = 1.0;
+  gfx_rect(bx, by, bw, bh);
+  gfx_r = 0.24; gfx_g = 0.24; gfx_b = 0.28; gfx_a = 0.7;
+  gl = 6.0;
+  while(
+    gl < max_db ? ( gy = by + gl / max_db * bh; gfx_x = bx; gfx_y = gy; gfx_lineto(bx + bw, gy, 0); );
+    gl += 6.0; gl < max_db;
+  );
+  ofont = gfx_getfont() + 1;
+  gfx_setfont(font);
+  gfx_measurestr("0", dw, th);
+  gfx_measurestr("-", mw, th);
+  lstep = 6.0 * max(1, ceil((th + 2.0) / (6.0 / max_db * bh)));
+  gfx_r = gfx_g = gfx_b = 0.45; gfx_a = 1.0;
+  gl = lstep;
+  while(
+    gl < max_db ? (
+      gfx_x = bx + bw - 3 - mw - dw * (gl >= 10.0 ? 2 : 1);
+      gfx_y = by + gl / max_db * bh - th - 1;
+      gfx_drawstr("-");
+      gfx_drawnumber(gl, 0);
+    );
+    gl += lstep; gl < max_db;
+  );
+  gfx_setfont(ofont);
+  gfx_r = r; gfx_g = g; gfx_b = b; gfx_a = 1.0;
+  v = buf[wr]; v > max_db ? v = max_db : (v < 0.0 ? v = 0.0);
+  gfx_x = bx; gfx_y = by + v / max_db * bh;
+  k = 1;
+  while(
+    idx = wr + k; idx >= sz ? idx -= sz;
+    v = buf[idx]; v > max_db ? v = max_db : (v < 0.0 ? v = 0.0);
+    gfx_lineto(bx + k / sz * bw, by + v / max_db * bh, 1);
+    k += 1; k < sz;
+  );
+);
+
+function grp_init(max_db) instance(mx, hold) local(cols) (
+  mx   = max_db;
+  hold = 0.0;
+  cols = 480;
+  this.mtr_set(0.001, 0.3, 1.0);
+  this.mtr_reset();
+  this.grsc_setbuf(freemem, cols, 3.0);
+  freemem += cols;
+);
+
+function grp_tick(red_db) instance(hold) (
+  this.mtr_tick(red_db);
+  this.grsc_tick(red_db);
+  red_db > hold ? hold = red_db;
+);
+
+function grp_take_hold() instance(hold) local(h) (
+  h = hold;  hold = 0.0;
+  h;
+);
+
+function grp_readout(bx, by) instance(disp) (
+  gfx_x = bx;  gfx_y = by;
+  gfx_drawstr("GR: ");
+  gfx_drawnumber(disp, 1);
+  gfx_drawstr(" dB");
+);
+
+function grp_draw(bx, by, bw, bh, r, g, b, font)
+  instance(mx, disp, peak)
+  local(vbw, vgap, hw, vx, f, pk, py, gy) (
+  vbw = 14.0;  vgap = 4.0;
+  hw  = bw - vbw - vgap;
+  this.grsc_draw(bx, by, hw, bh, mx, r, g, b, font);
+
+  vx = bx + bw - vbw;
+  f  = disp / mx;  f  = f  < 0.0 ? 0.0 : (f  > 1.0 ? 1.0 : f);
+  pk = peak / mx;  pk = pk < 0.0 ? 0.0 : (pk > 1.0 ? 1.0 : pk);
+
+  gfx_r = 0.16; gfx_g = 0.16; gfx_b = 0.18; gfx_a = 1.0;
+  gfx_rect(vx, by, vbw, bh);
+  gfx_r = r; gfx_g = g; gfx_b = b;
+  gfx_rect(vx, by, vbw, bh * f);
+  gfx_r = 0.24; gfx_g = 0.24; gfx_b = 0.28; gfx_a = 0.7;
+  py = 6.0;
+  while(
+    py < mx ? ( gy = by + py / mx * bh; gfx_x = vx; gfx_y = gy; gfx_lineto(vx + vbw, gy, 0); );
+    py += 6.0; py < mx;
+  );
+  pk > 0.0 ? (
+    gfx_r = 0.95; gfx_g = 0.95; gfx_b = 0.98; gfx_a = 1.0;
+    gfx_rect(vx, by + bh * pk - 1.0, vbw, 2.0);
+  );
+);
+
+function tsc_setbuf(base, cols, win_s) instance(buf, sz, decim, wr, amax, cpk, cnt) (
+  buf   = base;
+  sz    = cols;
+  decim = max(1.0, floor(srate * win_s / cols));
+  wr    = 0; amax = 0.0; cpk = 0.0; cnt = 0;
+  memset(base, 0.0, cols * 2);
+);
+
+function tsc_tick(mag, cls) instance(buf, sz, decim, wr, amax, cpk, cnt) (
+  mag > amax ? ( amax = mag; cpk = cls; );
+  cnt += 1;
+  cnt >= decim ? (
+    buf[wr * 2]     = amax;
+    buf[wr * 2 + 1] = cpk;
+    wr += 1; wr >= sz ? wr = 0;
+    amax = 0.0; cpk = 0.0; cnt = 0;
+  );
+);
+
+function tsc_draw(bx, by, bw, bh, floor_db, pr, pg, pb, nr, ng, nb)
+  instance(buf, sz, wr)
+  local(gl, gy, k, idx, m, c, t, db, f, cw, cx, cx2, ch) (
+  gfx_r = 0.10; gfx_g = 0.10; gfx_b = 0.12; gfx_a = 1.0;
+  gfx_rect(bx, by, bw, bh);
+  gfx_r = 0.24; gfx_g = 0.24; gfx_b = 0.28; gfx_a = 0.7;
+  gl = -12.0;
+  while(
+    gl > floor_db ? (
+      gy = by + gl / floor_db * bh;
+      gfx_x = bx; gfx_y = gy; gfx_lineto(bx + bw, gy, 0);
+    );
+    gl -= 12.0; gl > floor_db;
+  );
+
+  k = 0;
+  while(
+    idx = wr + k; idx >= sz ? idx -= sz;
+    m = buf[idx * 2];
+    cx  = bx + floor(k * bw / sz);
+    cx2 = bx + floor((k + 1) * bw / sz);
+    cw  = max(cx2 - cx, 1.0);
+    m > 0.0 ? (
+      c = buf[idx * 2 + 1];
+      c > 1.0 ? c = 1.0 : (c < -1.0 ? c = -1.0);
+      db = 20.0 * log10(m);
+      f  = (db - floor_db) / (0.0 - floor_db);
+      f > 1.0 ? f = 1.0;
+      f > 0.0 ? (
+
+        t = abs(c);
+        c >= 0.0 ? (
+          gfx_r = 0.42 + (pr - 0.42) * t;
+          gfx_g = 0.42 + (pg - 0.42) * t;
+          gfx_b = 0.47 + (pb - 0.47) * t;
+        ) : (
+          gfx_r = 0.42 + (nr - 0.42) * t;
+          gfx_g = 0.42 + (ng - 0.42) * t;
+          gfx_b = 0.47 + (nb - 0.47) * t;
+        );
+        gfx_a = 1.0;
+        ch = f * bh;
+        gfx_rect(cx, by + bh - ch, cw, ch);
+      );
+    );
+    k += 1; k < sz;
+  );
+);
+
+function vu_init() instance(ring, nseg, seg_n, cnt, wi, bmax, hold, lv) (
+  nseg  = 30;
+  ring  = freemem;  freemem += nseg;
+  memset(ring, 0.0, nseg);
+  seg_n = floor(srate * 0.1 + 0.5);
+  cnt = wi = 0;
+  bmax = hold = lv = 0.0;
+  this.bl.svf_set(2.1504876749525605, 0.6152203145121282);
+);
+
+function vu_ref(ref_db) instance(ref) ( ref = 2.0 / $pi * db2lin(ref_db); );
+
+function vu_tick(x) instance(ring, nseg, seg_n, cnt, wi, bmax, hold, lv) local(i) (
+  cnt += 1;
+  cnt >= seg_n ? (
+    ring[wi] = bmax;  bmax = 0.0;
+    wi += 1; wi >= nseg ? wi = 0;
+    hold = 0.0; i = 0;
+    loop(nseg, ring[i] > hold ? hold = ring[i]; i += 1);
+    cnt = 0;
+  );
+  this.bl.svf_tick(x);
+  lv = this.bl.lp;
+  lv > bmax ? bmax = lv;
+);
+
+function vu_ang(v, sw, fs) (
+  -sw + 2.0 * sw * min(max(db2lin(v) / fs, db2lin(-20.0) / fs), 1.0);
+);
+
+function vu_draw(bx, by, bw, bh, font, lfont, label)
+  instance(lv, hold, ref)
+  local(sw, fs, cx, rad, cy, ofont, lend, i, t, a, tw, th, sth, lx, vbot, nl) (
+  gfx_r = 0.10; gfx_g = 0.10; gfx_b = 0.12; gfx_a = 1.0;
+  gfx_rect(bx, by, bw, bh);
+  sw  = 0.80;
+  cx  = bx + bw * 0.5;
+  rad = min(bw * 0.5 / sin(sw) - 18, bh * 1.35);
+  cy  = by + 26 + rad;
+  fs  = db2lin(3.0);
+  gfx_r = 0.70; gfx_g = 0.70; gfx_b = 0.72; gfx_a = 1.0;
+  gfx_arc(cx, cy, rad, vu_ang(-20.0, sw, fs), vu_ang(0.0, sw, fs), 1);
+  gfx_r = 0.90; gfx_g = 0.30; gfx_b = 0.25;
+  gfx_arc(cx, cy, rad, vu_ang(0.0, sw, fs), vu_ang(3.0, sw, fs), 1);
+  gfx_arc(cx, cy, rad - 1, vu_ang(0.0, sw, fs), vu_ang(3.0, sw, fs), 1);
+  ofont = gfx_getfont() + 1;
+  gfx_setfont(font);
+  lend = -1000;
+  i = 0;
+  loop(11,
+    t = i == 0 ? -20 : i == 1 ? -10 : i == 2 ? -7 : i == 3 ? -5 : i == 4 ? -3
+      : i == 5 ? -2 : i == 6 ? -1 : i == 7 ? 0 : i == 8 ? 1 : i == 9 ? 2 : 3;
+    a = vu_ang(t, sw, fs);
+    t > 0 ? ( gfx_r = 0.90; gfx_g = 0.30; gfx_b = 0.25; ) : ( gfx_r = 0.70; gfx_g = 0.70; gfx_b = 0.72; );
+    gfx_line(cx + rad * sin(a), cy - rad * cos(a),
+             cx + (rad + 6) * sin(a), cy - (rad + 6) * cos(a), 1);
+    gfx_measurestr(t > 0 ? "+0" : t <= -10 ? "-00" : "-0", tw, th);
+    lx = cx + (rad + 14) * sin(a) - tw * 0.5;
+    lx > lend + 2 ? (
+      gfx_x = lx; gfx_y = cy - (rad + 14) * cos(a) - th;
+      t > 0 ? gfx_drawstr("+");
+      gfx_drawnumber(t, 0);
+      lend = lx + tw;
+    );
+    i += 1;
+  );
+  vbot = by + bh;
+  nl   = (cy - vbot) / cos(sw);
+  a = vu_ang(lin2db(max(hold, lv) / ref), sw, fs);
+  gfx_r = 0.95; gfx_g = 0.70; gfx_b = 0.25; gfx_a = 0.75;
+  gfx_line(cx + nl * sin(a), cy - nl * cos(a),
+           cx + (rad - 2) * sin(a), cy - (rad - 2) * cos(a), 1);
+  a = vu_ang(lin2db(lv / ref), sw, fs);
+  gfx_r = 0.92; gfx_g = 0.92; gfx_b = 0.95; gfx_a = 1.0;
+  gfx_line(cx + nl * sin(a), cy - nl * cos(a),
+           cx + (rad - 2) * sin(a), cy - (rad - 2) * cos(a), 1);
+  gfx_measurestr(label, tw, sth);
+  gfx_setfont(lfont);
+  gfx_measurestr(label, tw, th);
+  gfx_x = bx + 6; gfx_y = vbot - 16 - (th - sth);
+  gfx_r = gfx_g = gfx_b = 0.45; gfx_drawstr(label);
+  gfx_setfont(ofont);
+);

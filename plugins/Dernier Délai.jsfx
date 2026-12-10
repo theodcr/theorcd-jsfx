@@ -1,0 +1,433 @@
+desc:Dernier Délai
+Version: 0.1.0
+author: Théo Delecour
+tags: delay echo tape bbd
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Dernier Délai.md
+about:
+  Dernier Délai -- echo with clean, tape and BBD character
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Dernier Délai.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_sat.jsfx-inc
+import lib/lib_dynamics.jsfx-inc
+import lib/lib_alive.jsfx-inc
+import lib/lib_reverb.jsfx-inc
+import lib/lib_gfx.jsfx-inc
+
+slider1:sync_mode=0<0,1,1{Free,Sync}>Time source
+slider2:division=7<0,10,1{1/32,1/16T,1/16,1/8T,1/8,1/8.,1/4T,1/4,1/4.,1/2,1/1}>Division (Sync)
+slider3:time_ms=350<1,3000,0.1:log>Time (ms, Free)
+slider4:fine_pct=0<-10,10,0.1>Fine (%)
+slider5:offset_ms=0<-100,100,0.1>L/R offset (ms)
+slider6:fb_pct=35<0,110,1>Feedback (%)
+
+slider11:model=0<0,2,1{Clean,Tape,BBD}>Model
+slider12:degrade_pct=50<0,100,1>Degrade (%)
+
+slider21:hpf_hz=20<20,2000,1:log>HPF (Hz)
+slider22:lpf_hz=20000<200,20000,10:log>LPF (Hz)
+slider23:diff_pct=0<0,100,1>Diffusion (%)
+
+slider31:duck_db=0<0,24,0.1>Duck (dB)
+slider32:duck_thr_db=-35<-60,0,0.5>Duck threshold (dB)
+slider33:duck_rel_ms=150<20,1000,1:log>Duck release (ms)
+
+slider41:routing=0<0,1,1{Stereo,Ping-Pong}>Routing
+slider42:width_pct=100<-100,100,1>Width (%)
+slider43:wet_db=0<-24,24,0.1>Wet (dB)
+slider44:mix_pct=35<0,100,1>Mix (%)
+
+slider51:analog_pct=0<0,100,1>Analog (%)
+slider52:chan_id=0<0,128,1>Channel ID (0 = auto)
+slider53:hiss_on=0<0,1,1{Off,On}>Medium hiss
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+
+ext_tail_size = -1;
+
+ext_gr_meter = 0.0;
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+overallscale = srate / 44100.0;
+nyq          = srate * 0.45;
+
+MAX_MS      = 3000.0;
+OFF_MAX_MS  = 100.0;
+XF_MS       = 20.0;
+AMT_EPS     = 0.0005;
+
+DIFF_GMAX   = 0.7;
+FB_CEIL     = 1.0;
+FB_KNEE     = 0.10;
+
+BUMP_HZ     = 100.0;
+BUMP_DB     = 2.5;
+TAPE_FC_TOP = 20000.0;
+TAPE_FC_MIN = 6000.0;
+TAPE_DRIVE  = 0.6;
+HISS_TAPE_DB = -72.0;
+
+WOW_HZ  = 0.71;   WOW_A  = 0.0005;
+FLUT_HZ = 11.27;  FLUT_A = 0.00009;
+SCR_HZ  = 3.13;   SCR_A  = 0.0002;
+
+BBD_N       = 4096.0;
+BBD_K       = 0.30;
+BBD_FC_LO   = 700.0;
+BBD_FC_HI   = 9000.0;
+BBD_FC_TOP  = 20000.0;
+BBD_ROT_DB  = -20.0;
+BBD_RATIO   = 2.0;
+BBD_KNEE    = 6.0;
+BBD_CATK_S  = 0.001;  BBD_CREL_S = 0.080;
+BBD_EATK_S  = 0.003;  BBD_EREL_S = 0.130;
+BBD_GCLAMP  = 24.0;
+BBD_DRIVE   = 0.35;
+HISS_BBD_DB = -70.0;
+
+GL_TAPE_S   = 0.080;
+GL_BBD_S    = 0.030;
+TONE_Q      = 1.0;
+
+DC_HZ       = 20.0;
+DUCK_ATK_S  = 0.005;
+DUCK_RATIO  = 10.0;
+DUCK_KNEE   = 6.0;
+NZ_XF_HZ    = 20.0;
+
+SAG_DRV     = 2.5;
+
+SAG_ROT_DB  = 6.0;
+XTALK_DB    = -55.0;
+XTALK_HF    = 4000.0;
+
+lineL.nz.nz_set(HISS_TAPE_DB);   lineR.nz.nz_set(HISS_TAPE_DB);
+lineL.nz2.nz_set(HISS_BBD_DB);   lineR.nz2.nz_set(HISS_BBD_DB);
+
+freemem = 0;
+DIV = freemem; freemem += 16;
+DIV[0]  = 0.125;   DIV[1] = 1.0/6.0;  DIV[2] = 0.25;  DIV[3] = 1.0/3.0;
+DIV[4]  = 0.5;     DIV[5] = 0.75;     DIV[6] = 2.0/3.0;
+DIV[7]  = 1.0;     DIV[8] = 1.5;      DIV[9] = 2.0;   DIV[10] = 4.0;
+
+AP_L1 = max(4.0, floor(47.0  * overallscale + 0.5));
+AP_L2 = max(4.0, floor(83.0  * overallscale + 0.5));
+AP_L3 = max(4.0, floor(137.0 * overallscale + 0.5));
+AP_TOT = AP_L1 + AP_L2 + AP_L3;
+
+maxlen = ceil((MAX_MS + OFF_MAX_MS * 0.5) * 0.001 * srate * 1.01) + 8;
+lineL.dl.dl_setbuf(freemem, maxlen);   freemem += maxlen;
+lineR.dl.dl_setbuf(freemem, maxlen);   freemem += maxlen;
+max_read = maxlen - 3.0;
+min_read = 2.0;
+
+nap = AP_L1 + 2;  lineL.ap1.ap_setbuf(freemem, nap); freemem += nap;
+                  lineR.ap1.ap_setbuf(freemem, nap); freemem += nap;
+nap = AP_L2 + 2;  lineL.ap2.ap_setbuf(freemem, nap); freemem += nap;
+                  lineR.ap2.ap_setbuf(freemem, nap); freemem += nap;
+nap = AP_L3 + 2;  lineL.ap3.ap_setbuf(freemem, nap); freemem += nap;
+                  lineR.ap3.ap_setbuf(freemem, nap); freemem += nap;
+
+lineL.tdc.onepole_set(DC_HZ);  lineR.tdc.onepole_set(DC_HZ);
+lineL.bdc.onepole_set(DC_HZ);  lineR.bdc.onepole_set(DC_HZ);
+
+lineL.cmp.cmpd_set(BBD_RATIO, BBD_KNEE, BBD_CATK_S, BBD_CREL_S, BBD_EATK_S, BBD_EREL_S,
+                   BBD_GCLAMP);
+lineR.cmp.cmpd_set(BBD_RATIO, BBD_KNEE, BBD_CATK_S, BBD_CREL_S, BBD_EATK_S, BBD_EREL_S,
+                   BBD_GCLAMP);
+
+progSag.sag_set(0.005, 0.200, 1.0, 5.0);
+
+xt.xtalk_set(XTALK_DB, XTALK_HF);
+
+smDeg.sm_set();    smAn.sm_set();     smFb.sm_set();
+smWidth.sm_set();  smMix.sm_set();    smDiff.sm_set();  smWet.sm_set();
+smWT.sm_set();     smWB.sm_set();     smRoute.sm_set();
+smToneHp.sm_set(); smToneLp.sm_set();
+TONE_DZ = 0.000000001;
+
+smDuckA.sm_set();  smDuckT.sm_set();  smNzOn.sm_set(NZ_XF_HZ);
+smHpA.sm_set();    smLpA.sm_set();
+
+smDL.sm_set();     smDR.sm_set();
+
+grMtr.mtr_set(0.001, 0.150, 0.800);
+grMtr.mtr_reset();
+
+xfInc  = 1.0 / max(1.0, XF_MS * 0.001 * srate);
+xf     = 1.0;
+duck.grsm_reset();
+
+seed_inited = 0;
+init_primed = 0;
+
+function dz01(v) ( v < AMT_EPS ? 0.0 : (v > 1.0 - AMT_EPS ? 1.0 : v) );
+
+function tape_chain(x)
+  local(lpo, sto, nlr) (
+  x   = this.hb.bq(x);
+  lpo = this.tlp.bq(x);
+  x   = x + (lpo - x) * degChain;
+  degChain > 0.0 ? (
+
+    sto = tape_curve(x * tapeDrv) / tapeDrv;
+    nlr = sto - x;
+    this.tdc.onepole_tick(nlr);
+    x   = x + this.tdc.hp;
+  ) : (
+    this.tdc.onepole_tick(0.0);
+  );
+
+  x + this.nz.nz_tick() * hissTape;
+);
+
+function bbd_chain(x)
+  local(cin, lpo, sto, nlr) (
+
+  cin = x * this.cmp.cmpd_in(x, bbdRot, degChain);
+
+  lpo = this.lp2.bq(this.lp1.bq(cin));
+  x   = cin + (lpo - cin) * degChain;
+
+  degChain > 0.0 ? (
+    sto = sat_shape(x, bbdDrv, 0.0);
+    nlr = sto - x;
+    this.bdc.onepole_tick(nlr);
+    x   = x + this.bdc.hp;
+  ) : (
+    this.bdc.onepole_tick(0.0);
+  );
+
+  x = x + this.nz2.nz_tick() * hissBbd;
+
+  x * this.cmp.cmpd_out(x, bbdRot, degChain);
+);
+
+@slider
+analog01 = min(1.0, max(0.0, analog_pct / 100.0));
+
+chan_id <= 0 ? ( chan_id = chid_next(); sliderchange(chan_id); ) : chid_seen(chan_id);
+id.rng_seed(chan_id);
+
+!seed_inited || chan_id != seeded_id ? (
+  wfm.wf_seed(id.rng(), id.rng(), id.rng());
+  lineL.nz.nz_seed(chan_id);
+  lineR.nz.nz_seed(chan_id + 41);
+  lineL.nz2.nz_seed(chan_id + 83);
+  lineR.nz2.nz_seed(chan_id + 127);
+  seed_inited = 1;  seeded_id = chan_id;
+);
+
+deg_t   = min(1.0, max(0.0, degrade_pct / 100.0));
+fb_t    = fb_pct / 100.0;
+width_t = width_pct / 100.0;
+mix_t   = mix_pct / 100.0;
+wet_t   = db2lin(wet_db);
+diff_t  = DIFF_GMAX * diff_pct / 100.0;
+wT_t    = model == 1 ? 1.0 : 0.0;
+wB_t    = model == 2 ? 1.0 : 0.0;
+route_t = routing == 1 ? 1.0 : 0.0;
+duckA_t = duck_db;
+duckT_t = duck_thr_db;
+nzOn_t  = hiss_on;
+
+hpA_t   = min(1.0, max(0.0, (hpf_hz - 20.0) / 20.0));
+lpA_t   = min(1.0, max(0.0, (20000.0 - lpf_hz) / 2000.0));
+
+@block
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+bpm  = tempo > 0.0 ? tempo : 120.0;
+T_ms = sync_mode == 1 ? 60000.0 / bpm * DIV[division] : time_ms;
+T_ms = min(MAX_MS, max(0.5, T_ms * (1.0 + fine_pct / 100.0)));
+
+offs = offset_ms * 0.001 * srate * 0.5;
+tgtL = min(max_read, max(min_read, floor(T_ms * 0.001 * srate - offs + 0.5) - AP_TOT - 1.0));
+tgtR = min(max_read, max(min_read, floor(T_ms * 0.001 * srate + offs + 0.5) - AP_TOT - 1.0));
+
+!init_primed ? (
+  dPriL = tgtL;  dPriR = tgtR;  dSecL = tgtL;  dSecR = tgtR;  xf = 1.0;
+
+) : (tgtL != dPriL || tgtR != dPriR) ? (
+  model == 0 ? (
+    xf >= 1.0 ? (
+      dSecL = dPriL;  dSecR = dPriR;
+      dPriL = tgtL;   dPriR = tgtR;
+      xf = 0.0;
+    );
+  ) : (
+    dPriL = tgtL;  dPriR = tgtR;
+  );
+);
+dSecRdL = min(max_read, max(min_read, dSecL));
+dSecRdR = min(max_read, max(min_read, dSecR));
+
+gl_s = GL_TAPE_S + (GL_BBD_S - GL_TAPE_S) * wB_t;
+gl_hz = 1.0 / (2.0 * $pi * gl_s);
+smDL.sm_set(gl_hz);  smDR.sm_set(gl_hz);
+
+tape_fc = min(nyq, TAPE_FC_TOP * (TAPE_FC_MIN / TAPE_FC_TOP) ^ deg_t);
+
+T_eff_s = max(0.0005, (dPriL + AP_TOT + 1.0) / srate);
+f_clk   = BBD_N / (2.0 * T_eff_s);
+bbd_fc0 = min(BBD_FC_HI, max(BBD_FC_LO, BBD_K * f_clk));
+bbd_fc  = min(nyq, BBD_FC_TOP * (bbd_fc0 / BBD_FC_TOP) ^ deg_t);
+
+lineL.hb.bq_setLoShelf(min(nyq, BUMP_HZ), BUMP_DB * deg_t);
+lineR.hb.bq_setLoShelf(min(nyq, BUMP_HZ), BUMP_DB * deg_t);
+lineL.tlp.bq_setMatchedLP1(tape_fc);   lineR.tlp.bq_setMatchedLP1(tape_fc);
+lineL.lp1.bq_setMatchedLP1(bbd_fc);    lineR.lp1.bq_setMatchedLP1(bbd_fc);
+lineL.lp2.bq_setMatchedLP1(bbd_fc);    lineR.lp2.bq_setMatchedLP1(bbd_fc);
+
+tone_hp = min(nyq, hpf_hz);
+tone_lp = min(nyq, lpf_hz);
+
+wfm.wf_set(WOW_HZ, WOW_A, FLUT_HZ, FLUT_A, SCR_HZ, SCR_A);
+
+duck.grsm_set(DUCK_ATK_S, duck_rel_ms * 0.001, duck_rel_ms * 0.001);
+
+gr_worst = 0.0;
+
+init_primed = 1;
+
+@sample
+
+dry0 = spl0;  dry1 = spl1;
+dev  = progSag.sag_tick01((abs(dry0) + abs(dry1)) * DET_NORM);
+
+anS      = dz01(smAn.sm(analog01));
+degChain = dz01(smDeg.sm(deg_t));
+wTape    = dz01(smWT.sm(wT_t));
+wBBD     = dz01(smWB.sm(wB_t));
+wGl      = wTape + wBBD;
+fbg      = smFb.sm(fb_t);
+apg      = smDiff.sm(diff_t);
+hpA      = smHpA.sm(hpA_t);
+lpA      = smLpA.sm(lpA_t);
+routeS   = smRoute.sm(route_t);
+nzOnS    = smNzOn.sm(nzOn_t);
+
+tapeDrv  = TAPE_DRIVE * degChain * (1.0 + SAG_DRV * anS * dev);
+bbdDrv   = BBD_DRIVE  * degChain;
+bbdRot   = BBD_ROT_DB - SAG_ROT_DB * anS * dev;
+hissTape = degChain * nzOnS;
+hissBbd  = degChain * nzOnS;
+
+xf < 1.0 ? (
+  xf   = min(1.0, xf + xfInc);
+  gPri = sin(xf * $pi * 0.5);
+  gSec = cos(xf * $pi * 0.5);
+) : (
+  gPri = 1.0;  gSec = 0.0;
+);
+
+mono = (dry0 + dry1) * DET_NORM;
+inL  = dry0 + (mono - dry0) * routeS;
+inR  = dry1 * (1.0 - routeS);
+
+wfDev = wfm.wf_tick(degChain * wTape);
+posL = dPriL + (smDL.sm(dPriL) - dPriL) * wGl;
+posR = dPriR + (smDR.sm(dPriR) - dPriR) * wGl;
+rdL = lineL.dl.dl_read_c(min(max_read, max(min_read, posL * (1.0 + wfDev))));
+rdR = lineR.dl.dl_read_c(min(max_read, max(min_read, posR * (1.0 + wfDev))));
+
+gSec > 0.0 ? (
+  rdL = rdL * gPri + lineL.dl.dl_read_c(dSecRdL) * gSec;
+  rdR = rdR * gPri + lineR.dl.dl_read_c(dSecRdR) * gSec;
+);
+
+yL = lineL.ap1.ap_tick_at(rdL, AP_L1, apg);
+yL = lineL.ap2.ap_tick_at(yL,  AP_L2, apg);
+yL = lineL.ap3.ap_tick_at(yL,  AP_L3, apg);
+yR = lineR.ap1.ap_tick_at(rdR, AP_L1, apg);
+yR = lineR.ap2.ap_tick_at(yR,  AP_L2, apg);
+yR = lineR.ap3.ap_tick_at(yR,  AP_L3, apg);
+
+tcL = lineL.tape_chain(yL);   bcL = lineL.bbd_chain(yL);
+tcR = lineR.tape_chain(yR);   bcR = lineR.bbd_chain(yR);
+yL  = yL + (tcL - yL) * wTape + (bcL - yL) * wBBD;
+yR  = yR + (tcR - yR) * wTape + (bcR - yR) * wBBD;
+
+tone_hp_s = smToneHp.sm(tone_hp);
+abs(tone_hp_s - tone_hp_c) > TONE_DZ ? (
+  tone_hp_c = tone_hp_s;
+  lineL.tnHp.onepole_set(tone_hp_c);      lineR.tnHp.onepole_set(tone_hp_c);
+  lineL.tnHp2.svf_set(tone_hp_c, TONE_Q); lineR.tnHp2.svf_set(tone_hp_c, TONE_Q);
+);
+tone_lp_s = smToneLp.sm(tone_lp);
+abs(tone_lp_s - tone_lp_c) > TONE_DZ ? (
+  tone_lp_c = tone_lp_s;
+  lineL.tnLp.bq_setMatchedLP1(tone_lp_c);         lineR.tnLp.bq_setMatchedLP1(tone_lp_c);
+  lineL.tnLp2.bq_setMatchedLP(tone_lp_c, TONE_Q); lineR.tnLp2.bq_setMatchedLP(tone_lp_c, TONE_Q);
+);
+lineL.tnHp.onepole_tick(yL);      hpOutL = lineL.tnHp.hp;
+lineL.tnHp2.svf_tick(hpOutL);     hpOutL = lineL.tnHp2.hp;
+lineR.tnHp.onepole_tick(yR);      hpOutR = lineR.tnHp.hp;
+lineR.tnHp2.svf_tick(hpOutR);     hpOutR = lineR.tnHp2.hp;
+yL = yL + (hpOutL - yL) * hpA;
+yR = yR + (hpOutR - yR) * hpA;
+lpOutL = lineL.tnLp2.bq(lineL.tnLp.bq(yL));
+lpOutR = lineR.tnLp2.bq(lineR.tnLp.bq(yR));
+yL = yL + (lpOutL - yL) * lpA;
+yR = yR + (lpOutR - yR) * lpA;
+
+yL = knee_clip(yL, FB_CEIL, FB_KNEE);
+yR = knee_clip(yR, FB_CEIL, FB_KNEE);
+
+fsL = yL + (yR - yL) * routeS;
+fsR = yR + (yL - yR) * routeS;
+lineL.dl.dl_write(inL + fbg * fsL + DENORM);
+lineR.dl.dl_write(inR + fbg * fsR + DENORM);
+
+wid = smWidth.sm(width_t);
+wa  = 0.5 + 0.5 * wid;
+wb  = 0.5 - 0.5 * wid;
+wetL = yL * wa + yR * wb;
+wetR = yL * wb + yR * wa;
+
+duckA = smDuckA.sm(duckA_t);
+gr_db = max(comp_gain_db(lin2db(max(abs(dry0), abs(dry1))),
+                         smDuckT.sm(duckT_t), DUCK_RATIO, DUCK_KNEE), -duckA);
+dgain = duck.grsm_ar(db2lin(gr_db));
+wetL *= dgain;  wetR *= dgain;
+duck_gr_db = lin2db(dgain);
+duck_gr_db < gr_worst ? gr_worst = duck_gr_db;
+grMtr.mtr_tick(-duck_gr_db);
+ext_gr_meter = gr_worst;
+
+xt.xtalk_tick(wetL, wetR);
+wetL += (xt.outL - wetL) * anS;
+wetR += (xt.outR - wetR) * anS;
+
+mx   = smMix.sm(mix_t);
+wg   = smWet.sm(wet_t);
+abs(wg - wet_t) < AMT_EPS ? wg = wet_t;
+spl0 = dry0 * (1.0 - mx) + wetL * (mx * wg);
+spl1 = dry1 * (1.0 - mx) + wetR * (mx * wg);
+
+@gfx 460 54
+gfx_setfont(1, "Arial", 14);
+gfx_r = 0.72; gfx_g = 0.74; gfx_b = 0.78; gfx_a = 1.0;
+
+gfx_x = 10; gfx_y = 8;
+gfx_printf("Time %.1f ms", (dPriL + AP_TOT + 1.0) * 1000.0 / srate);
+gfx_x = 150; gfx_y = 8;
+model == 1 ? gfx_printf("LPF %.0f Hz", tape_fc)
+: model == 2 ? gfx_printf("LPF %.0f Hz (clock %.1f kHz)", bbd_fc, f_clk * 0.001);
+
+gfx_x = 10; gfx_y = 30;
+gfx_printf("Duck GR");
+gfxm_bar(75, 30, 370, 14, min(1.0, grMtr.disp / 24.0), min(1.0, grMtr.peak / 24.0),
+         0.85, 0.55, 0.25);

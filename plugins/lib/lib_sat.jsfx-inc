@@ -1,0 +1,214 @@
+// lib_sat.jsfx-inc -- part of TheoRCD JSFX, by Théo Delecour.
+// https://github.com/theodcr/theorcd-jsfx -- released under GPLv3.
+// NoIndex: true
+@init
+
+function satf(x) local(x2) (
+  x  = x > 3.0 ? 3.0 : (x < -3.0 ? -3.0 : x);
+  x2 = x * x;
+  x * (27.0 + x2) / (27.0 + 9.0 * x2);
+);
+
+function sat_shape(x, drive, bias) local(d) (
+  d = max(drive, 0.000001);
+  ( satf(x * d + bias) - satf(bias) ) / d;
+);
+
+function tape_curve(x) local(xc) (
+  xc = x > 1.5707963 ? 1.5707963 : (x < -1.5707963 ? -1.5707963 : x);
+  sin(xc);
+);
+
+function hyst_set(corner_hz) instance(k, p) (
+  k = 1.0 - exp(-2.0 * $pi * corner_hz / srate);
+  p = 1.0 - k;
+);
+
+function hyst_amt(amount, dir) instance(k, p, s, z, kd) (
+  s  = amount;
+  z  = p + s * k;
+  kd = k * dir;
+);
+
+function hyst_curve(u) instance(k, s, kd, mem) local(yc, up) (
+  yc  = tape_curve(u + s * mem);
+  up  = yc >= mem ? 1.0 : -1.0;
+  mem += (k + kd * up) * (yc - mem) + DENORM;
+  yc;
+);
+
+function hyst_inv(x) instance(z, p) ( this.fos_tick(x, z, p); );
+
+function tube_curve(v, gn) ( v >= 0.0 ? satf(v) : satf(v * gn) / gn; );
+
+function tube_shape(x, drive, bias, gn) local(d) (
+  d = max(drive, 0.000001);
+  ( tube_curve(x * d + bias, gn) - tube_curve(bias, gn) ) / d;
+);
+
+function hbmp_set(fc, Q) ( this.svf.svf_set(fc, Q); );
+
+function hbmp_tick(x, amt, comp) local(band) (
+  this.svf.svf_tick(x);
+  band = this.svf.k * this.svf.bp;
+  x + amt * sat_shape(band, comp, 0.0);
+);
+
+function slew_set(amount, oscale) instance(sg, balA, balB, osc) (
+  amount > 0 ? sg = 0.208 * oscale * (0.25 + amount * 6.0) : sg = 0.0;
+  osc != oscale ? (
+    osc  = oscale;
+    balB = 0.0001 / oscale;
+    balA = 1.0 - balB;
+  );
+);
+
+function slew_tick(x) instance(sg, balA, balB, prev, out, primed) local(sl, br) (
+  sg > 0 ? (
+    !primed ? ( primed = 1; prev = x; out = x; );
+
+    sl = x - prev;
+    br = abs(sl * sg);
+    br = br > 1.5707963 ? 1.0 : sin(br);
+    sl = sl > 0 ? br / sg : -(br / sg);
+    prev = x;
+    out  = out * balA + prev * balB + sl;
+    out  = abs(out) < DENORM ? 0.0 : out;
+    out;
+  ) : ( prev = x; out = x; primed = 1; x; );
+
+);
+
+function knee_clip(x, ceiling, knee) local(kna, knw, knax, knay, knd) (
+  knee <= 0.0 ? (
+    x > ceiling ? ceiling : (x < -ceiling ? -ceiling : x);
+  ) : (
+    kna  = ceiling * (1.0 - knee);
+    knw  = 2.0 * knee * ceiling;
+    knax = abs(x);
+    knay = knax <= kna ? knax
+         : ( knax >= kna + knw ? ceiling
+           : ( knd = knax - kna; kna + knd - knd * knd / (2.0 * knw) ) );
+    x < 0.0 ? -knay : knay;
+  );
+);
+
+function ccl_tick_asym(x, pceil, nceil, voicing)
+  instance(prev, ptgt, ntgt, primed, clipped)
+  local(y, inv) (
+  primed ? 0 : (
+    ptgt = pceil; ntgt = -nceil;
+    prev = x > pceil ? pceil : (x < -nceil ? -nceil : x);
+    primed = 1;
+  );
+  inv = 1.0 - voicing;
+  clipped = 0;
+  y = x;
+  y > ptgt ? (
+    y = prev * voicing + pceil * inv;
+    ptgt = y;
+    clipped = 1;
+  ) : (
+    ptgt = pceil;
+  );
+  y < ntgt ? (
+    y = prev * voicing - nceil * inv;
+    ntgt = y;
+    clipped = 1;
+  ) : (
+    ntgt = -nceil;
+  );
+  y = abs(y) < DENORM ? 0.0 : y;
+  prev = y;
+  y;
+);
+
+function ccl_tick(x, ceiling, voicing) (
+  this.ccl_tick_asym(x, ceiling, ceiling, voicing);
+);
+
+function hb2_lat() ( 15; );
+
+function hb2_memsize() ( 128; );
+
+function hb2_setbuf(base) instance(xb, r0b, r1b, zb, wu, wd, wz) (
+  xb  = base;
+  r0b = base + 32;
+  r1b = base + 64;
+  zb  = base + 96;
+  memset(xb, 0.0, 128);
+  wu = 0; wd = 0; wz = 0;
+);
+
+function hb2_fir(q) (
+     -0.00004963152495408814 * (q[15] + q[0])
+   +  0.00064227533051751666 * (q[14] + q[1])
+   + -0.00273453212479296461 * (q[13] + q[2])
+   +  0.00802059006165752909 * (q[12] + q[3])
+   + -0.01922827575230940181 * (q[11] + q[4])
+   +  0.04153808252109551791 * (q[10] + q[5])
+   + -0.09122783426324643230 * (q[9]  + q[6])
+   +  0.31305591182666453465 * (q[8]  + q[7]);
+);
+
+function hb2_up(x) instance(xb, wu, u0, u1, dry) local(q) (
+  xb[wu] = x; xb[wu + 16] = x;
+  q  = xb + wu + 1;
+  u0 = 2.0 * hb2_fir(q);
+  u1  = q[8];
+  dry = q[0];
+  wu  = (wu + 1) & 15;
+);
+
+function hb2_down(r0, r1) instance(r0b, r1b, wd) local(p, s) (
+  r0b[wd] = r0; r0b[wd + 16] = r0;
+  r1b[wd] = r1; r1b[wd + 16] = r1;
+  p  = r0b + wd + 1;
+  s  = r1b + wd + 1;
+  wd = (wd + 1) & 15;
+  hb2_fir(p) + 0.5 * s[7];
+);
+
+function hb2_delay_tick(v) instance(zb, wz) local(q) (
+  zb[wz] = v; zb[wz + 16] = v;
+  q  = zb + wz + 1;
+  wz = (wz + 1) & 15;
+  q[0];
+);
+
+function dpr_set(is, nvt, n1, n2) instance(isat, a1, a2) (
+  isat = is;
+  a1 = 1.0 / (n1 * nvt);
+  a2 = 1.0 / (n2 * nvt);
+);
+
+function dpr_solve(g, j, tol, itmax) instance(isat, a1, a2, v, it)
+  local(lo, hi, e1, e2, f, vn, dv, go) (
+  j >= 0.0 ? (
+    lo = 0.0;  hi = min(j / g, log(1.0 + j / isat) / a1);
+  ) : (
+    hi = 0.0;  lo = max(j / g, -log(1.0 - j / isat) / a2);
+  );
+  (v < lo || v > hi) ? v = j >= 0.0 ? hi : lo;
+  it = 0;
+  go = hi > lo;
+  while (go) (
+    e1 = exp(v * a1);  e2 = exp(-v * a2);
+    f = g * v + isat * (e1 - e2) - j;
+    f > 0.0 ? hi = v : lo = v;
+    vn = v - f / (g + isat * (a1 * e1 + a2 * e2));
+    (vn < lo || vn > hi) ? vn = 0.5 * (lo + hi);
+    dv = abs(vn - v);
+    v = vn;
+    it += 1;
+    go = dv > tol && it < itmax;
+  );
+  v;
+);
+
+function dpr_solve_rs(g, j, rs, tol, itmax) instance(v, vn) local(q) (
+  q = 1.0 / (1.0 + g * rs);
+  this.dpr_solve(g * q, j * q, tol, itmax);
+  vn = v + rs * (j - g * v) * q;
+  vn;
+);

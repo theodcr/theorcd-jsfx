@@ -1,0 +1,149 @@
+desc:Rasoir Clipper
+Version: 0.1.0
+author: Théo Delecour
+tags: clipper limiter saturation bus
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Rasoir Clipper.md
+about:
+  Rasoir Clipper -- soft bus clipper with a gentle knee
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Rasoir Clipper.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_sat.jsfx-inc
+import lib/lib_alive.jsfx-inc
+import lib/lib_gfx.jsfx-inc
+
+slider1:mode=0<0,1,1{Knee,Corner}>Mode
+slider2:input_db=0<-12,24,0.1>Input (dB)
+slider3:ceiling_db=0<-18,0,0.1>Ceiling (dB)
+slider4:hardness_pct=75<0,100,1>Hardness (%)
+slider5:bias_pct=0<-100,100,1>Bias (%)
+
+slider11:analog_pct=0<0,100,1>Analog (%)
+slider12:chan_id=0<0,128,1>Channel ID (0 = auto)
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+DC_HZ       = 5.0;
+BIAS_SCALE  = 0.5;
+ROOM_MIN    = 0.25;
+
+SAG_CEIL    = 0.06;
+SAG_BIAS    = 0.05;
+TOL_CEIL    = 0.03;
+TOL_BIAS    = 0.10;
+MODE_XF_HZ  = 20.0;
+
+CORNER_TAU = -1.0 / (log(0.98) * 44100.0);
+VMAX       = sec2coef(CORNER_TAU);
+
+left.dc.onepole_set(DC_HZ);   right.dc.onepole_set(DC_HZ);
+
+sag.sag_set(0.005, 0.200, 1.0, 5.0);
+
+smIn.sm_set(); smCeil.sm_set(); smBias.sm_set(); smHd.sm_set();
+smMode.sm_set(MODE_XF_HZ);
+
+freemem = 0;
+ext_gr_meter = 0.0;
+grm.grp_init(24.0);
+clip_hold_n = ceil(0.12 * srate);
+clip_ctr    = 0;
+
+@slider
+analog01 = analog_pct / 100.0;
+
+chan_id <= 0 ? ( chan_id = chid_next(); sliderchange(chan_id); ) : chid_seen(chan_id);
+id.rng_seed(chan_id);
+tolp.tol_pair(id.rng(), id.rng(), TOL_CEIL, analog01);  tolC_L = tolp.tolA;  tolC_R = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_BIAS, analog01);  tolB_L = tolp.tolA;  tolB_R = tolp.tolB;
+
+in_t   = db2lin(input_db);
+ceil_t = db2lin(ceiling_db);
+bias_t = bias_pct / 100.0 * BIAS_SCALE;
+hd_t   = 1.0 - hardness_pct / 100.0;
+mode_t = mode;
+
+@block
+
+ext_gr_meter = -grm.grp_take_hold();
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+@sample
+dryL = spl0; dryR = spl1;
+
+ing = smIn.sm(in_t);
+cb  = smCeil.sm(ceil_t);
+bf  = smBias.sm(bias_t);
+hd  = smHd.sm(hd_t);
+mx  = smMode.sm(mode_t);
+voicing = hd * VMAX;
+
+drL = dryL * ing;
+drR = dryR * ing;
+
+dev = sag.sag_tick01((abs(drL) + abs(drR)) * DET_NORM);
+sagCeilFac = 1.0 - SAG_CEIL * analog01 * dev;
+sagBiasAdd = SAG_BIAS * analog01 * dev;
+
+ceilL = cb * tolC_L * sagCeilFac;   ceilR = cb * tolC_R * sagCeilFac;
+
+roomL = ceilL - abs(left.dc.lp);    roomL < ceilL * ROOM_MIN ? roomL = ceilL * ROOM_MIN;
+roomR = ceilR - abs(right.dc.lp);   roomR < ceilR * ROOM_MIN ? roomR = ceilR * ROOM_MIN;
+
+bmL = bf * tolB_L + sagBiasAdd;     bmR = bf * tolB_R + sagBiasAdd;
+pcL = roomL * (1.0 - max(0.0, bmL));   ncL = roomL * (1.0 + min(0.0, bmL));
+pcR = roomR * (1.0 - max(0.0, bmR));   ncR = roomR * (1.0 + min(0.0, bmR));
+
+knL = drL >= 0.0 ? knee_clip(drL, pcL, hd) : knee_clip(drL, ncL, hd);
+knR = drR >= 0.0 ? knee_clip(drR, pcR, hd) : knee_clip(drR, ncR, hd);
+cnL = left.clip.ccl_tick_asym(drL, pcL, ncL, voicing);
+cnR = right.clip.ccl_tick_asym(drR, pcR, ncR, voicing);
+coL = knL + (cnL - knL) * mx;
+coR = knR + (cnR - knR) * mx;
+
+left.dc.onepole_tick(coL - drL);    spl0 = drL + left.dc.hp;
+right.dc.onepole_tick(coR - drR);   spl1 = drR + right.dc.hp;
+
+red = 0.0;
+ksL = (drL >= 0.0 ? pcL : ncL) * (1.0 - hd);
+ksR = (drR >= 0.0 ? pcR : ncR) * (1.0 - hd);
+engL = abs(drL) > ksL || left.clip.clipped;
+engR = abs(drR) > ksR || right.clip.clipped;
+engL ? ( rr = lin2db(abs(drL)) - lin2db(abs(coL)); rr > red ? red = rr; );
+engR ? ( rr = lin2db(abs(drR)) - lin2db(abs(coR)); rr > red ? red = rr; );
+grm.grp_tick(red);
+
+(engL || engR) ? clip_ctr = clip_hold_n : (clip_ctr > 0 ? clip_ctr -= 1);
+
+@gfx 420 230
+gfx_setfont(2, "Arial", 12);
+gfx_setfont(1, "Arial", 16);
+pad = 12;
+
+gfx_r = 0.90; gfx_g = 0.55; gfx_b = 0.20; gfx_a = 1.0;
+gfx_x = pad; gfx_y = pad;
+gfx_drawstr("BusClip");
+
+clip_ctr > 0 ? (
+  gfx_r = 0.98; gfx_g = 0.35; gfx_b = 0.25;
+) : (
+  gfx_r = 0.26; gfx_g = 0.26; gfx_b = 0.30;
+);
+gfx_x = gfx_w - pad - 40; gfx_y = pad;
+gfx_drawstr("CLIP");
+
+scx = pad; scy = 40; scw = gfx_w - 2*pad; sch = max(24, gfx_h - scy - pad);
+grm.grp_draw(scx, scy, scw, sch, 0.90, 0.55, 0.20, 2);

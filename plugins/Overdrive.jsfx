@@ -1,0 +1,1119 @@
+desc:Overdrive
+Version: 0.1.0
+author: Théo Delecour
+tags: saturation distortion drive overdrive
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Overdrive.md
+about:
+  Overdrive -- emulation of classic guitar overdrive pedals
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Overdrive.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_sat.jsfx-inc
+import lib/lib_spectrum.jsfx-inc
+
+slider1:model=0<0,5,1{TS808,SD-1,RAT,Bluesbreaker 1st,Bluesbreaker 2nd,Klon}>Model
+slider2:in_db=0<-24,24,0.1>Input (dB)
+slider3:drive_pct=50<0,100,1>Drive (%)
+slider4:tone_pct=50<0,100,1>Tone (%)
+slider5:mono=0<0,1,1{Stereo,Mono}>Channels
+
+slider11:out_db=0<-24,24,0.1>Output (dB)
+slider12:mix_pct=100<0,100,1>Mix (%)
+
+slider31:analog_pct=0<0,100,1>Analog (%)
+slider32:chan_id=0<0,128,1>Channel ID (0 = auto)
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+freemem = 0;
+
+VT         = 0.025864;
+VSAT       = 3.51;
+VR3        = 20000.0;
+V_REF      = 1.0;
+NEWTON_TOL = 10.0 ^ -10.0;
+NEWTON_MAX = 60;
+TOL_R      = 0.05;
+TOL_IS     = 0.20;
+AG_TRIM    = 0.5;
+MIX_EPS    = 0.0005;
+
+ag_ts = freemem; freemem += 21;
+ag_ts[0] = -2.04;  ag_ts[1] = -2.12;  ag_ts[2] = -2.19;  ag_ts[3] = -2.24;  ag_ts[4] = -2.30;
+ag_ts[5] = -2.34;  ag_ts[6] = -2.38;  ag_ts[7] = -2.41;  ag_ts[8] = -2.44;  ag_ts[9] = -2.47;
+ag_ts[10] = -2.50;  ag_ts[11] = -2.52;  ag_ts[12] = -2.54;  ag_ts[13] = -2.55;  ag_ts[14] = -2.57;
+ag_ts[15] = -2.58;  ag_ts[16] = -2.59;  ag_ts[17] = -2.60;  ag_ts[18] = -2.61;  ag_ts[19] = -2.62;
+ag_ts[20] = -2.63;
+ag_sd = freemem; freemem += 21;
+ag_sd[0] = -1.29;  ag_sd[1] = -1.68;  ag_sd[2] = -2.00;  ag_sd[3] = -2.26;  ag_sd[4] = -2.47;
+ag_sd[5] = -2.64;  ag_sd[6] = -2.78;  ag_sd[7] = -2.89;  ag_sd[8] = -2.98;  ag_sd[9] = -3.05;
+ag_sd[10] = -3.11;  ag_sd[11] = -3.16;  ag_sd[12] = -3.20;  ag_sd[13] = -3.23;  ag_sd[14] = -3.26;
+ag_sd[15] = -3.29;  ag_sd[16] = -3.31;  ag_sd[17] = -3.32;  ag_sd[18] = -3.34;  ag_sd[19] = -3.35;
+ag_sd[20] = -3.36;
+ag_rt = freemem; freemem += 21;
+ag_rt[0] = 3.68;  ag_rt[1] = 2.26;  ag_rt[2] = 0.35;  ag_rt[3] = -1.79;  ag_rt[4] = -3.77;
+ag_rt[5] = -5.35;  ag_rt[6] = -6.52;  ag_rt[7] = -7.39;  ag_rt[8] = -8.07;  ag_rt[9] = -8.70;
+ag_rt[10] = -9.32;  ag_rt[11] = -9.84;  ag_rt[12] = -10.23;  ag_rt[13] = -10.50;  ag_rt[14] = -10.65;
+ag_rt[15] = -10.72;  ag_rt[16] = -10.74;  ag_rt[17] = -10.73;  ag_rt[18] = -10.71;  ag_rt[19] = -10.69;
+ag_rt[20] = -10.68;
+ag_b1 = freemem; freemem += 21;
+ag_b1[0] = -6.18;  ag_b1[1] = -5.80;  ag_b1[2] = -5.32;  ag_b1[3] = -4.77;  ag_b1[4] = -4.19;
+ag_b1[5] = -3.63;  ag_b1[6] = -3.14;  ag_b1[7] = -2.75;  ag_b1[8] = -2.48;  ag_b1[9] = -2.33;
+ag_b1[10] = -2.31;  ag_b1[11] = -2.41;  ag_b1[12] = -2.64;  ag_b1[13] = -2.97;  ag_b1[14] = -3.40;
+ag_b1[15] = -3.92;  ag_b1[16] = -4.50;  ag_b1[17] = -5.14;  ag_b1[18] = -5.83;  ag_b1[19] = -6.54;
+ag_b1[20] = -7.28;
+ag_b2 = freemem; freemem += 21;
+ag_b2[0] = -6.18;  ag_b2[1] = -5.96;  ag_b2[2] = -5.77;  ag_b2[3] = -5.60;  ag_b2[4] = -5.46;
+ag_b2[5] = -5.35;  ag_b2[6] = -5.28;  ag_b2[7] = -5.25;  ag_b2[8] = -5.24;  ag_b2[9] = -5.27;
+ag_b2[10] = -5.33;  ag_b2[11] = -5.42;  ag_b2[12] = -5.54;  ag_b2[13] = -5.67;  ag_b2[14] = -5.84;
+ag_b2[15] = -6.02;  ag_b2[16] = -6.22;  ag_b2[17] = -6.44;  ag_b2[18] = -6.68;  ag_b2[19] = -6.93;
+ag_b2[20] = -7.20;
+ag_kl = freemem; freemem += 21;
+ag_kl[0] = -12.56;  ag_kl[1] = -13.43;  ag_kl[2] = -13.99;  ag_kl[3] = -14.02;  ag_kl[4] = -13.97;
+ag_kl[5] = -13.94;  ag_kl[6] = -14.00;  ag_kl[7] = -14.13;  ag_kl[8] = -14.33;  ag_kl[9] = -14.61;
+ag_kl[10] = -14.94;  ag_kl[11] = -15.32;  ag_kl[12] = -15.74;  ag_kl[13] = -16.18;  ag_kl[14] = -16.62;
+ag_kl[15] = -17.04;  ag_kl[16] = -17.39;  ag_kl[17] = -17.53;  ag_kl[18] = -17.24;  ag_kl[19] = -16.58;
+ag_kl[20] = -16.17;
+
+SPA_FFT   = 16;
+SPA_COLS  = 1024;
+CURVE_TOP = 3.0;
+CURVE_BOT = -33.0;
+UI_FMIN   = 20.0;
+UI_FMAX   = 20000.0;
+spabuf = freemem; freemem += 2 * SPA_FFT + SPA_FFT / 2 + 1 + SPA_COLS;
+curvebuf = freemem; freemem += SPA_COLS;
+spa.spa_setbuf(spabuf, SPA_FFT, SPA_COLS);
+
+function pot_alps_a(w) (
+  w = min(max(w, 0.0), 1.0);
+  w < 0.23 ? w * 0.03 / 0.23
+  : w < 0.65 ? 0.03 + (w - 0.23) * 0.22 / 0.42
+  : w < 0.72 ? 0.25 + (w - 0.65) * 0.15 / 0.07
+  : w < 0.95 ? 0.40 + (w - 0.72) * 0.59 / 0.23
+  : 0.99 + (w - 0.95) * 0.01 / 0.05;
+);
+function pot_bourns_4b(w) (
+  w = min(max(w, 0.0), 1.0);
+  w < 0.3 ? w * 0.1 / 0.3
+  : w < 0.4 ? 0.1 + (w - 0.3) * 0.13 / 0.1
+  : w < 0.6 ? 0.23 + (w - 0.4) * 0.54 / 0.2
+  : w < 0.7 ? 0.77 + (w - 0.6) * 0.13 / 0.1
+  : 0.9 + (w - 0.7) * 0.1 / 0.3;
+);
+function dnz(x) ( abs(x) < DENORM ? 0.0 : x; );
+function snap01(v) ( v < MIX_EPS ? 0.0 : (v > 1.0 - MIX_EPS ? 1.0 : v); );
+
+function ag_at(tab, u) local(x, i) (
+  x = min(max(u, 0.0), 1.0) * 20.0;  i = min(floor(x), 19);
+  db2lin(tab[i] + (tab[i + 1] - tab[i]) * (x - i));
+);
+
+function od_ts808() instance(r5, vr1, taper, pfloor, r6, c3, cf, dis, dn, dn1, dn2, wt, c2, r4,
+  r7, c6, g18, c10, r9, r8, c8, c5, rser, rtap) (
+  r5 = 51000.0;  vr1 = 500000.0;  taper = 0;  pfloor = 0.001;
+  r6 = 4700.0;  c3 = 0.000000047;
+  dis = 0.00000000251;  dn = 1.74;  dn1 = 1;  dn2 = 1;
+  cf = 0.000000000051 + 0.00000000000397 * (1 / dn1 + 1 / dn2);
+  wt = 0;
+  c2 = 0;  r4 = 0;
+  r7 = 1000.0;  c6 = 0.00000022;  g18 = 1.0 / 10000.0;
+  c10 = 0.00000022;  r9 = 220.0;  r8 = 1000.0;  c8 = 0;
+  c5 = 0.000001;  rser = 101000.0;  rtap = 101000.0;
+);
+
+function od_sd1() instance(r5, vr1, taper, pfloor, r6, c3, cf, dis, dn, dn1, dn2, wt, c2, r4,
+  r7, c6, g18, c10, r9, r8, c8, c5, rser, rtap) (
+  r5 = 33000.0;  vr1 = 1000000.0;  taper = 1;  pfloor = 0.0001;
+  r6 = 4700.0;  c3 = 0.000000047;
+  dis = 0.00000000252;  dn = 1.76;  dn1 = 1;  dn2 = 2;
+  cf = 0.00000000000401 * (1 / dn1 + 1 / dn2);
+  wt = 2.0 * $pi * 3000000.0;
+  c2 = 0.000000018;  r4 = 100000.0;
+  r7 = 10000.0;  c6 = 0.000000018;  g18 = 0;
+  c10 = 0.000000027;  r9 = 470.0;  r8 = 10000.0;  c8 = 0.00000001;
+  c5 = 0.000001;  rser = 14700.0;  rtap = 10000.0;
+);
+
+function od_set() instance(c3, cf, c2, c6, c10, c8, c5, r7, r8, wt,
+  gc3, gcf, gc2, gc6, gc10, gc8, gc5, g7, g8, kint) (
+  gc3 = 2.0 * c3 * srate;  gcf = 2.0 * cf * srate;  gc2 = 2.0 * c2 * srate;
+  gc6 = 2.0 * c6 * srate;  gc10 = 2.0 * c10 * srate;  gc8 = 2.0 * c8 * srate;
+  gc5 = 2.0 * c5 * srate;
+  g7 = 1.0 / r7;  g8 = 1.0 / r8;
+  kint = 0.5 * wt / srate;
+  this.sRf.sm_set();  this.sRg.sm_set();  this.sIs.sm_set();
+  this.sTa.sm_set();  this.sTb.sm_set();
+);
+
+function od_targets(dpct, tpct, krf, krg, kis)
+  instance(r5, vr1, taper, pfloor, r6, dis, rf_t, rg_t, is_t, ta_t, tb_t) local(tr) (
+  rf_t = (r5 + vr1 * (taper ? dpct / 100.0 : pot_alps_a(dpct / 100.0)) + pfloor) * krf;
+  rg_t = r6 * krg;
+  is_t = dis * kis;
+  tr = pot_bourns_4b(tpct / 100.0);
+  ta_t = VR3 * tr + 0.001;
+  tb_t = VR3 * (1.0 - tr) + 0.001;
+);
+
+function od_agu(dpct) instance(r5, vr1, taper, pfloor) local(rf) (
+  rf = r5 + vr1 * (taper ? dpct / 100.0 : pot_alps_a(dpct / 100.0)) + pfloor;
+  log(rf / (r5 + pfloor)) / log((r5 + vr1 + pfloor) / (r5 + pfloor));
+);
+
+function od_reset() instance(rf_t, rg_t, is_t, ta_t, tb_t, vc2, ic2, vc3, ic3, vf, icf, vo1,
+  eo, vlp, ic6, vc10, ic10, v8, ic8, vc5, ic5, out) (
+  vc2 = ic2 = vc3 = ic3 = vf = icf = vo1 = eo = vlp = ic6 = 0.0;
+  vc10 = ic10 = v8 = ic8 = vc5 = ic5 = out = 0.0;
+  this.d.v = 0.0;
+  this.sRf.smg_reset(rf_t);  this.sRg.smg_reset(rg_t);  this.sIs.smg_reset(is_t);
+  this.sTa.smg_reset(ta_t);  this.sTb.smg_reset(tb_t);
+);
+
+function od_tick(vin)
+  instance(dn, dn1, dn2, wt, r4, g18, r9, rser, rtap, gc3, gcf, gc2, gc6, gc10, gc8, gc5,
+    g7, g8, kint, rf_t, rg_t, is_t, ta_t, tb_t, vc2, ic2, vc3, ic3, vf, icf, vo1, eo, vlp,
+    ic6, vc10, ic10, v8, ic8, vc5, ic5, out)
+  local(rgl, ga, gb, h2, i2, vp, h3, hf, kg, gg, ig0, gfb, q, a, vo, u, h6, h10, h8, gx, gt,
+    it0, a11, a22, b1, b2, det, lpn, vw, itc, vo2, n2, d8, h5, i5) (
+
+  rgl = this.sRg.smg(rg_t);
+  ga  = 1.0 / this.sTa.smg(ta_t);
+  gb  = 1.0 / this.sTb.smg(tb_t);
+  this.d.dpr_set(this.sIs.smg(is_t), dn * VT, dn1, dn2);
+  gfb = 1.0 / this.sRf.smg(rf_t) + gcf;
+
+  r4 > 0 ? (
+    h2 = gc2 * vc2 + ic2;
+    i2 = (gc2 * vin - h2) / (1.0 + r4 * gc2);
+    vp = r4 * i2;
+    ic2 = dnz(i2);  vc2 = dnz(vin - vp);
+  ) : vp = vin;
+
+  h3  = gc3 * vc3 + ic3;
+  hf  = gcf * vf + icf;
+  kg  = 1.0 / (1.0 + rgl * gc3);
+  gg  = gc3 * kg;
+  ig0 = h3 * kg;
+  wt > 0 ? (
+
+    q = 1.0 / (1.0 + kint);
+    a = vo1 + kint * eo;
+    this.d.dpr_solve(gfb + gg * q, gg * (a + kint * vp) * q - ig0 + hf, NEWTON_TOL, NEWTON_MAX);
+    vo = (a + kint * vp + kint * this.d.v) * q;
+  ) : (
+    this.d.dpr_solve(gfb, gg * vp - ig0 + hf, NEWTON_TOL, NEWTON_MAX);
+    vo = vp + this.d.v;
+  );
+  abs(vo) > VSAT ? (
+    vo = vo > 0.0 ? VSAT : -VSAT;
+    this.d.dpr_solve(gfb + gg, gg * vo - ig0 + hf, NEWTON_TOL, NEWTON_MAX);
+  );
+  u = vo - this.d.v;
+  ic3 = dnz(gg * u - ig0);  vc3 = dnz(u - rgl * ic3);
+  vf  = dnz(this.d.v);      icf = dnz(gcf * vf - hf);
+  eo  = vp - u;             vo1 = vo;
+
+  h6  = gc6 * vlp + ic6;
+  h10 = gc10 * vc10 + ic10;
+  h8  = gc8 * v8 + ic8;
+  gx  = g8 + gc8;
+  gt  = gc10 / (1.0 + r9 * gc10);
+  it0 = h10 / (1.0 + r9 * gc10);
+  a11 = g7 + g18 + gc6 + ga;
+  b1  = vo1 * g7 + h6;
+  a22 = ga + gb + gt;
+  b2  = it0;
+  det = a11 * a22 - ga * (ga + gb);
+  lpn = (b1 * a22 + ga * b2) / det;
+  vw  = (a11 * b2 + (ga + gb) * b1) / det;
+  itc = gt * vw - it0;
+  n2  = lpn;
+  vo2 = lpn + (gb * itc / (ga + gb) + h8) / gx;
+  abs(vo2) > VSAT ? (
+    vo2 = vo2 > 0.0 ? VSAT : -VSAT;
+    d8  = gb * gx / (gb + gx);
+    a22 = ga + gt + d8;
+    b2  = it0 + d8 * vo2 - gb * h8 / (gb + gx);
+    det = a11 * a22 - ga * ga;
+    lpn = (b1 * a22 + ga * b2) / det;
+    vw  = (a11 * b2 + ga * b1) / det;
+    itc = gt * vw - it0;
+    n2  = (gx * vo2 - h8 + gb * vw) / (gx + gb);
+  );
+  vlp  = dnz(lpn);         ic6 = dnz(gc6 * vlp - h6);
+  ic10 = dnz(itc);         vc10 = dnz(vw - r9 * itc);
+  v8   = dnz(vo2 - n2);    ic8 = dnz(gc8 * v8 - h8);
+
+  h5 = gc5 * vc5 + ic5;
+  i5 = (gc5 * vo2 - h5) / (1.0 + rser * gc5);
+  ic5 = dnz(i5);  vc5 = dnz(vo2 - rser * i5);
+  out = rtap * i5;
+);
+
+function od_run(vin, active) instance(on, out) (
+  active ? (
+    !on ? this.od_reset();
+    on = 1;
+    this.od_tick(vin);
+  ) : (
+    on = 0;  out = 0.0;
+  );
+  out;
+);
+
+function cx_mul(ar, ai, br, bi) instance(re, im) local(t) (
+  t = ar * br - ai * bi;  im = ar * bi + ai * br;  re = t;
+);
+function cx_inv(ar, ai) instance(re, im) local(m) (
+  m = ar * ar + ai * ai;  re = ar / m;  im = -ai / m;
+);
+
+function od_resp2(w) instance(r6, c3, cf, dis, dn, dn1, dn2, wt, c2, r4, r7, c6, g18, c10,
+  r9, r8, c8, c5, rser, rtap, rf_t, ta_t, tb_t)
+  local(sw, gd, ga, gb, zgr, zgi, zyr, zyi, br, bi, h1r, h1i, kr, ki, lr, li, h2r, h2i,
+    hr, hi, pr, pi_) (
+  sw = 2.0 * srate * tan(0.5 * w);
+  gd = dis / (dn * VT) * (1.0 / dn1 + 1.0 / dn2);
+  ga = 1.0 / ta_t;  gb = 1.0 / tb_t;
+  this.c.cx_inv(0.0, sw * c3);          zgr = r6 + this.c.re;  zgi = this.c.im;
+  this.c.cx_mul(zgr, zgi, 1.0 / rf_t + gd, sw * cf);  zyr = this.c.re;  zyi = this.c.im;
+  this.c.cx_inv(1.0 + zyr, zyi);
+  this.c.cx_mul(zyr, zyi, this.c.re, this.c.im);      br = this.c.re;  bi = this.c.im;
+  this.c.cx_inv(br, bi + (wt > 0 ? sw / wt : 0.0));   h1r = this.c.re;  h1i = this.c.im;
+  r4 > 0 ? (
+    this.c.cx_inv(0.0, sw * c2);  this.c.cx_inv(r4 + this.c.re, this.c.im);
+    this.c.cx_mul(h1r, h1i, r4 * this.c.re, r4 * this.c.im);  h1r = this.c.re;  h1i = this.c.im;
+  );
+
+  this.c.cx_inv(0.0, sw * c10);         this.c.cx_inv(r9 + this.c.re, this.c.im);
+  this.c.cx_inv(ga + gb + this.c.re, this.c.im);
+  kr = (ga + gb) * this.c.re;  ki = (ga + gb) * this.c.im;
+
+  this.c.cx_inv(1.0 / r7 + g18 + ga * (1.0 - kr), sw * c6 - ga * ki);
+  lr = this.c.re / r7;  li = this.c.im / r7;
+
+  this.c.cx_inv(1.0 / r8, sw * c8);
+  this.c.cx_mul(gb * (1.0 - kr), -gb * ki, this.c.re, this.c.im);
+  h2r = 1.0 + this.c.re;  h2i = this.c.im;
+
+  this.c.cx_inv(0.0, sw * c5);          this.c.cx_inv(rser + this.c.re, this.c.im);
+  hr = rtap * this.c.re;  hi = rtap * this.c.im;
+  this.c.cx_mul(h1r, h1i, lr, li);      pr = this.c.re;  pi_ = this.c.im;
+  this.c.cx_mul(pr, pi_, h2r, h2i);     pr = this.c.re;  pi_ = this.c.im;
+  this.c.cx_mul(pr, pi_, hr, hi);
+  this.c.re * this.c.re + this.c.im * this.c.im;
+);
+
+function rat_set() instance(c3, r2, r1, c2, r7, c7, r8, c8, c9, vr1, wt, srate_v, vsat_r,
+  c10, r10, dis, dn, cj, rsd, vr2, r15, c11, c12, r12, c13, rl,
+  gc3, gc2, gc7, gc8, gc9, gc10, gc11, gc12, gc13, gcj, g1, g2, kint, hstep) (
+  c3 = 0.000000022;  r2 = 1000000.0;  r1 = 1000.0;  c2 = 0.000000001;
+  r7 = 47.0;  c7 = 0.0000022;  r8 = 560.0;  c8 = 0.0000047;
+  c9 = 0.0000000001;  vr1 = 100000.0;
+  wt = 2.0 * $pi * 1000000.0;  srate_v = 300000.0;
+  vsat_r = 3.48;
+  c10 = 0.0000047;  r10 = 1000.0;
+  dis = 0.00000000251;  dn = 1.74;  cj = 2.0 * 0.00000000000397;
+  rsd = 0.571;
+  vr2 = 100000.0;  r15 = 1500.0;  c11 = 0.0000000033;
+  c12 = 0.000000022;  r12 = 1000000.0;
+  c13 = 0.000001;  rl = 100000.0;
+  gc3 = 2.0 * c3 * srate;  gc2 = 2.0 * c2 * srate;  gc7 = 2.0 * c7 * srate;
+  gc8 = 2.0 * c8 * srate;  gc9 = 2.0 * c9 * srate;  gc10 = 2.0 * c10 * srate;
+  gc11 = 2.0 * c11 * srate;  gc12 = 2.0 * c12 * srate;  gc13 = 2.0 * c13 * srate;
+  gcj = 2.0 * cj * srate;
+  g1 = 1.0 / r1;  g2 = 1.0 / r2;
+  hstep = 0.5 / srate;
+  kint = wt * hstep;
+  this.sRd.sm_set();  this.sRg.sm_set();  this.sIs.sm_set();  this.sRf.sm_set();
+);
+
+function rat_targets(dpct, tpct, krf, krg, kis)
+  instance(vr1, vr2, dis, rd_t, kg_t, is_t, rf_t) (
+  rd_t = (vr1 * pot_alps_a(dpct / 100.0) + 0.001) * krf;
+  kg_t = krg;
+  is_t = dis * kis;
+  rf_t = vr2 * pot_alps_a(1.0 - tpct / 100.0) + 0.001;
+);
+
+function rat_agu(dpct) instance(r7, r8, vr1) local(rg) (
+  rg = r7 * r8 / (r7 + r8);
+  log((rg + vr1 * pot_alps_a(dpct / 100.0) + 0.001) / rg) / log((rg + vr1 + 0.001) / rg);
+);
+
+function rat_reset() instance(rd_t, kg_t, is_t, rf_t, vc3, ic3, vp, ic2, vc7, ic7, vc8, ic8,
+  vc9, ic9, vo1, so, vc10, ic10, vcj, icj, v_t, ic11, vc12, ic12, vc13, ic13, out) (
+  vc3 = ic3 = vp = ic2 = vc7 = ic7 = vc8 = ic8 = vc9 = ic9 = vo1 = so = 0.0;
+  vc10 = ic10 = vcj = icj = v_t = ic11 = vc12 = ic12 = vc13 = ic13 = out = 0.0;
+  this.d.v = 0.0;
+  this.sRd.smg_reset(rd_t);  this.sRg.smg_reset(kg_t);  this.sIs.smg_reset(is_t);
+  this.sRf.smg_reset(rf_t);
+);
+
+function rat_tick(vin)
+  instance(r7, r8, r10, dn, rsd, r15, r12, rl, wt, srate_v, vsat_r, gc3, gc2, gc7, gc8, gc9, gc10,
+    gc11, gc12, gc13, gcj, g1, g2, kint, hstep, rd_t, kg_t, is_t, rf_t, vc3, ic3, vp, ic2,
+    vc7, ic7, vc8, ic8, vc9, ic9, vo1, so, vc10, ic10, vcj, icj, v_t, ic11, vc12, ic12, vc13,
+    ic13, out)
+  local(rd, kgl, rfl, h3, h2, gp, ip, va, vpn, h7, h8, h9, r7k, r8k, k7, k8, gl, il, gf, al,
+    be, a, vo, u, sl, h10, ks, gs, isrc, h11, h12, k12, gs12, is12, gtn, dd, geq, ieq, hj,
+    vc, vtn, is_, i12, h13, i13) (
+  rd  = this.sRd.smg(rd_t);
+  kgl = this.sRg.smg(kg_t);
+  rfl = this.sRf.smg(rf_t);
+  this.d.dpr_set(this.sIs.smg(is_t), dn * VT, 1.0, 1.0);
+
+  h3 = gc3 * vc3 + ic3;
+  h2 = gc2 * vp + ic2;
+  gp = g1 * gc2 / (g1 + gc2);
+  ip = g1 * h2 / (g1 + gc2);
+  va = (gc3 * vin - h3 + ip) / (gc3 + g2 + gp);
+  vpn = (g1 * va + h2) / (g1 + gc2);
+  ic3 = dnz(gc3 * (vin - va) - h3);  vc3 = dnz(vin - va);
+  ic2 = dnz(gc2 * vpn - h2);         vp = dnz(vpn);
+
+  r7k = r7 * kgl;  r8k = r8 * kgl;
+  h7 = gc7 * vc7 + ic7;  k7 = 1.0 / (1.0 + r7k * gc7);
+  h8 = gc8 * vc8 + ic8;  k8 = 1.0 / (1.0 + r8k * gc8);
+  h9 = gc9 * vc9 + ic9;
+  gl = gc7 * k7 + gc8 * k8;
+  il = h7 * k7 + h8 * k8;
+  gf = 1.0 / rd + gc9;
+  al = gf / (gf + gl);
+  be = (il - h9) / (gf + gl);
+  a  = vo1 + hstep * so;
+  vo = (a + kint * (vp - be)) / (1.0 + kint * al);
+  sl = wt * (vp - al * vo - be);
+  abs(sl) > srate_v ? (
+    sl = sl > 0.0 ? srate_v : -srate_v;
+    vo = a + hstep * sl;
+  );
+  u  = al * vo + be;
+  so = sl;
+  abs(vo) > vsat_r ? (
+    vo = vo > 0.0 ? vsat_r : -vsat_r;
+    u  = al * vo + be;
+    so = 0.0;
+  );
+  vo1 = vo;
+  ic7 = dnz(gc7 * k7 * u - h7 * k7);  vc7 = dnz(u - r7k * ic7);
+  ic8 = dnz(gc8 * k8 * u - h8 * k8);  vc8 = dnz(u - r8k * ic8);
+  ic9 = dnz(gc9 * (vo - u) - h9);     vc9 = dnz(vo - u);
+
+  h10 = gc10 * vc10 + ic10;  ks = 1.0 / (1.0 + r10 * gc10);
+  gs = gc10 * ks;  isrc = h10 * ks;
+  h11 = gc11 * v_t + ic11;
+  h12 = gc12 * vc12 + ic12;  k12 = 1.0 / (1.0 + r12 * gc12);
+  gs12 = gc12 * k12;  is12 = h12 * k12;
+  gtn = 1.0 / (rfl + r15);
+  dd  = gtn + gc11 + gs12;
+  geq = gtn * (1.0 - gtn / dd);
+  ieq = gtn * (h11 + is12) / dd;
+  hj  = gcj * vcj + icj;
+  vc  = this.d.dpr_solve_rs(gs + geq + gcj, gs * vo - isrc + ieq + hj, rsd, NEWTON_TOL, NEWTON_MAX);
+  vtn = (gtn * vc + h11 + is12) / dd;
+  is_ = gs * (vo - vc) - isrc;
+  ic10 = dnz(is_);  vc10 = dnz(vo - vc - r10 * is_);
+  icj = dnz(gcj * vc - hj);  vcj = dnz(vc);
+  ic11 = dnz(gc11 * vtn - h11);  v_t = dnz(vtn);
+  i12 = gs12 * v_t - is12;
+  ic12 = dnz(i12);  vc12 = dnz(v_t - r12 * i12);
+
+  h13 = gc13 * vc13 + ic13;
+  i13 = (gc13 * r12 * i12 - h13) / (1.0 + rl * gc13);
+  ic13 = dnz(i13);  vc13 = dnz(r12 * i12 - rl * i13);
+  out = rl * i13;
+);
+
+function rat_run(vin, active) instance(on, out) (
+  active ? (
+    !on ? this.rat_reset();
+    on = 1;
+    this.rat_tick(vin);
+  ) : (
+    on = 0;  out = 0.0;
+  );
+  out;
+);
+
+function rat_resp2(w) instance(c3, r1, c2, r7, c7, r8, c8, c9, wt, c10, r10, dis, dn, cj, rsd,
+  r15, c11, c12, r12, c13, rl, rd_t, rf_t)
+  local(sw, gd, g1_, g2_, dr, di, var, vai, vpr, vpi, ygr, ygi, br, bi, hr, hi, ysr, ysi,
+    zsr, zsi, ztr, zti, ytr, yti, kr, ki, pr, pi_) (
+  sw = 2.0 * srate * tan(0.5 * w);
+  gd = 1.0 / (dn * VT / (2.0 * dis) + rsd);
+  g1_ = 1.0 / r1;  g2_ = 1.0 / 1000000.0;
+
+  this.c.cx_inv(g1_, sw * c2);
+  dr = g2_ + g1_ - g1_ * g1_ * this.c.re;  di = sw * c3 - g1_ * g1_ * this.c.im;
+  this.c.cx_inv(dr, di);  this.c.cx_mul(0.0, sw * c3, this.c.re, this.c.im);
+  var = this.c.re;  vai = this.c.im;
+  this.c.cx_inv(g1_, sw * c2);  this.c.cx_mul(var, vai, g1_ * this.c.re, g1_ * this.c.im);
+  vpr = this.c.re;  vpi = this.c.im;
+
+  this.c.cx_inv(r7, -1.0 / (sw * c7));  ygr = this.c.re;  ygi = this.c.im;
+  this.c.cx_inv(r8, -1.0 / (sw * c8));  ygr += this.c.re;  ygi += this.c.im;
+  this.c.cx_inv(1.0 / rd_t, sw * c9);   this.c.cx_mul(ygr, ygi, this.c.re, this.c.im);
+  this.c.cx_inv(1.0 + this.c.re, this.c.im);  br = this.c.re;  bi = this.c.im;
+  this.c.cx_inv(br, bi + sw / wt);
+  this.c.cx_mul(vpr, vpi, this.c.re, this.c.im);  hr = this.c.re;  hi = this.c.im;
+
+  this.c.cx_inv(r12, -1.0 / (sw * c12));  this.c.cx_inv(this.c.re, this.c.im + sw * c11);
+  zsr = this.c.re;  zsi = this.c.im;
+  ztr = rf_t + r15 + zsr;  zti = zsi;
+  this.c.cx_inv(ztr, zti);  ytr = this.c.re;  yti = this.c.im;
+  this.c.cx_inv(r10, -1.0 / (sw * c10));  ysr = this.c.re;  ysi = this.c.im;
+
+  this.c.cx_inv(ysr + gd + ytr, ysi + sw * cj + yti);
+  this.c.cx_mul(ysr, ysi, this.c.re, this.c.im);
+  this.c.cx_mul(hr, hi, this.c.re, this.c.im);  hr = this.c.re;  hi = this.c.im;
+
+  this.c.cx_mul(zsr, zsi, ytr, yti);
+  this.c.cx_mul(hr, hi, this.c.re, this.c.im);  hr = this.c.re;  hi = this.c.im;
+  this.c.cx_inv(r12, -1.0 / (sw * c12));  kr = r12 * this.c.re;  ki = r12 * this.c.im;
+  this.c.cx_mul(hr, hi, kr, ki);  pr = this.c.re;  pi_ = this.c.im;
+  this.c.cx_inv(rl, -1.0 / (sw * c13));
+  this.c.cx_mul(pr, pi_, rl * this.c.re, rl * this.c.im);
+  this.c.re * this.c.re + this.c.im * this.c.im;
+);
+
+function bb_issue1() instance(r2, r3, c4, gtap) (
+  r2 = 4700.0;   r3 = 3300.0;   c4 = 0.000000000047;  gtap = 1;
+);
+function bb_issue2() instance(r2, r3, c4, gtap) (
+  r2 = 27000.0;  r3 = 33000.0;  c4 = 0.00000000001;   gtap = 0;
+);
+
+function bb_set() instance(c4, vsat_b, dis, dn, cjd, rsd, gc1, gc2, gc3, gc4, gc6, gc8, gc9,
+  gc10, gcj) (
+  vsat_b = 2.98;
+  dis = 0.00000000252;  dn = 1.76;
+  cjd = 0.00000000000401;
+  rsd = 6800.0 + 2.0 * 0.573;
+  gc1 = 2.0 * 0.00000001 * srate;
+  gc2 = 2.0 * 0.00000001 * srate;  gc3 = 2.0 * 0.00000001 * srate;
+  gc4 = 2.0 * c4 * srate;
+  gc6 = 2.0 * 0.00000011 * srate;
+  gc8 = 2.0 * 0.00000001 * srate;  gc9 = 2.0 * 0.00000001 * srate;
+  gc10 = 2.0 * 0.0000001 * srate;
+  gcj = 2.0 * cjd * srate;
+  this.sRf.sm_set();  this.sRg.sm_set();  this.sIs.sm_set();
+  this.sTa.sm_set();  this.sTb.sm_set();
+);
+
+function bb_targets(dpct, tpct, krf, krg, kis) instance(gtap, dis, rf_t, kg_t, is_t, ta_t, tb_t)
+  local(tr) (
+  rf_t = (100000.0 * (gtap ? pot_alps_a(dpct / 100.0) : dpct / 100.0) + 0.001) * krf;
+  kg_t = krg;
+  is_t = dis * kis;
+  tr = tpct / 100.0;
+  ta_t = 22000.0 * (1.0 - tr) + 0.001;
+  tb_t = 22000.0 * tr + 0.001;
+);
+
+function bb_agu(dpct) instance(r2, gtap) (
+  log((r2 + 100000.0 * (gtap ? pot_alps_a(dpct / 100.0) : dpct / 100.0) + 0.001) / r2) / log((r2 + 100000.001) / r2);
+);
+
+function bb_reset() instance(rf_t, kg_t, is_t, ta_t, tb_t, vc1, ic1, vc2, ic2, vc3, ic3, vc4,
+  ic4, vc6, ic6, vcj, icj, vc8, ic8, vc9, ic9, vc10, ic10, out) (
+  vc1 = ic1 = vc2 = ic2 = vc3 = ic3 = vc4 = ic4 = vc6 = ic6 = vcj = icj = 0.0;
+  vc8 = ic8 = vc9 = ic9 = vc10 = ic10 = out = 0.0;
+  this.d.v = 0.0;
+  this.sRf.smg_reset(rf_t);  this.sRg.smg_reset(kg_t);  this.sIs.smg_reset(is_t);
+  this.sTa.smg_reset(ta_t);  this.sTb.smg_reset(tb_t);
+);
+
+function bb_tick(vin)
+  instance(r2, r3, vsat_b, dn, rsd, gc1, gc2, gc3, gc4, gc6, gc8, gc9, gc10, gcj, rf_t, kg_t,
+    is_t, ta_t, tb_t, vc1, ic1, vc2, ic2, vc3, ic3, vc4, ic4, vc6, ic6, vcj, icj, vc8, ic8, vc9,
+    ic9, vc10, ic10, out)
+  local(rg, kgl, rta, rtb, h1, vp, h2, h3, h4, r3k, k2, gs2, is2, kk, dd, ga, ib, gf, vn, vo1,
+    vg, i32, ig, h6, k6, gs6, is6, i6, hj, gr, ge, jj, vd, vo2, w, vn2, ga_, h8, k8, gs8, is8,
+    h9, h10, k10, gs10, is10, a11, a22, b1, b2, det, vw, vb, i8, i10) (
+  rg  = this.sRf.smg(rf_t);
+  kgl = this.sRg.smg(kg_t);
+  rta = this.sTa.smg(ta_t);
+  rtb = this.sTb.smg(tb_t);
+  this.d.dpr_set(this.sIs.smg(is_t), dn * VT, 2.0, 2.0);
+
+  h1 = gc1 * vc1 + ic1;
+  vp = (gc1 * vin - h1) / (gc1 + 0.000001);
+  ic1 = dnz(0.000001 * vp);  vc1 = dnz(vin - vp);
+
+  h2 = gc2 * vc2 + ic2;  r3k = r3 * kgl;  k2 = 1.0 / (1.0 + r3k * gc2);
+  gs2 = gc2 * k2;  is2 = h2 * k2;
+  h3 = gc3 * vc3 + ic3;
+  kk = 1.0 / (r2 * kgl) + gs2;
+  dd = kk + gc3;
+  ga = gc3 * kk / dd;
+  ib = h3 - gc3 * (h3 - is2) / dd;
+  h4 = gc4 * vc4 + ic4;
+  gf = 1.0 / rg + gc4;
+  vn = vp;
+  vo1 = vn + (ga * vn - ib + h4) / gf;
+  abs(vo1) > vsat_b ? (
+    vo1 = vo1 > 0.0 ? vsat_b : -vsat_b;
+    vn = (gf * vo1 - h4 + ib) / (ga + gf);
+  );
+  vg  = (kk * vn - is2 + h3) / dd;
+  i32 = gs2 * (vn - vg) - is2;
+  ic2 = dnz(i32);  vc2 = dnz(vn - vg - r3k * i32);
+  ig  = gc3 * vg - h3;
+  ic3 = dnz(ig);   vc3 = dnz(vg);
+  ic4 = dnz(gc4 * (vo1 - vn) - h4);  vc4 = dnz(vo1 - vn);
+
+  h6 = gc6 * vc6 + ic6;  k6 = 1.0 / (1.0 + 9400.0 * gc6);
+  gs6 = gc6 * k6;  is6 = h6 * k6;
+  hj = gcj * vcj + icj;
+  gr = 1.0 / 220000.0;
+  ge = gr / (rsd * gr + 1.0);
+  jj = (is6 - gs6 * vo1) / (rsd * gr + 1.0) + hj;
+  vd = this.d.dpr_solve(ge + gcj, jj, NEWTON_TOL, NEWTON_MAX);
+  w = (is6 - gs6 * vo1 + vd / rsd) / (gr + 1.0 / rsd);
+  vo2 = w;  vn2 = 0.0;
+  abs(vo2) > vsat_b ? (
+    vo2 = vo2 > 0.0 ? vsat_b : -vsat_b;
+    gr = 1.0 / 220000.0 + gs6;
+    ge = gr / (rsd * gr + 1.0);
+    jj = (is6 - gs6 * (vo1 - vo2)) / (rsd * gr + 1.0) + hj;
+    vd = this.d.dpr_solve(ge + gcj, jj, NEWTON_TOL, NEWTON_MAX);
+    w = (is6 - gs6 * (vo1 - vo2) + vd / rsd) / (gr + 1.0 / rsd);
+    vn2 = vo2 - w;
+  );
+  icj = dnz(gcj * vd - hj);  vcj = dnz(vd);
+  i6 = gs6 * (vo1 - vn2) - is6;
+  ic6 = dnz(i6);  vc6 = dnz(vo1 - vn2 - 9400.0 * i6);
+
+  ga_ = 1.0 / (1000.0 + rta);
+  h8 = gc8 * vc8 + ic8;  k8 = 1.0 / (1.0 + rtb * gc8);  gs8 = gc8 * k8;  is8 = h8 * k8;
+  h9 = gc9 * vc9 + ic9;
+  h10 = gc10 * vc10 + ic10;  k10 = 1.0 / (1.0 + 1000000.0 * gc10);
+  gs10 = gc10 * k10;  is10 = h10 * k10;
+  a11 = ga_ + gs8 + 1.0 / 6800.0;
+  a22 = 1.0 / 6800.0 + gc9 + 0.00001 + gs10;
+  b1  = ga_ * vo2 + is8;
+  b2  = h9 + is10;
+  det = a11 * a22 - 1.0 / (6800.0 * 6800.0);
+  vw  = (b1 * a22 + b2 / 6800.0) / det;
+  vb  = (a11 * b2 + b1 / 6800.0) / det;
+  i8  = gs8 * vw - is8;
+  ic8 = dnz(i8);  vc8 = dnz(vw - rtb * i8);
+  ic9 = dnz(gc9 * vb - h9);  vc9 = dnz(vb);
+  i10 = gs10 * vb - is10;
+  ic10 = dnz(i10);  vc10 = dnz(vb - 1000000.0 * i10);
+  out = 1000000.0 * i10;
+);
+
+function bb_run(vin, active) instance(on, out) (
+  active ? (
+    !on ? this.bb_reset();
+    on = 1;
+    this.bb_tick(vin);
+  ) : (
+    on = 0;  out = 0.0;
+  );
+  out;
+);
+
+function bb_resp2(w) instance(r2, r3, c4, dis, dn, cjd, rsd, rf_t, ta_t, tb_t)
+  local(sw, gd, zr, zi, gr, gi, fr, fi, h1r, h1i, br, bi, h2r, h2i, ga_, y8r, y8i, ybr, ybi,
+    dr, di, hr, hi) (
+  sw = 2.0 * srate * tan(0.5 * w);
+  gd = dis / (dn * VT);
+
+  this.c.cx_inv(r3, -1.0 / (sw * 0.00000001));
+  this.c.cx_inv(1.0 / r2 + this.c.re, this.c.im);
+  zr = this.c.re;  zi = this.c.im - 1.0 / (sw * 0.00000001);
+  this.c.cx_inv(zr, zi);  gr = this.c.re;  gi = this.c.im;
+  this.c.cx_inv(1.0 / rf_t, sw * c4);  fr = this.c.re;  fi = this.c.im;
+  this.c.cx_mul(fr, fi, gr, gi);  h1r = 1.0 + this.c.re;  h1i = this.c.im;
+  this.c.cx_inv(1000000.0, -1.0 / (sw * 0.00000001));
+  this.c.cx_mul(h1r, h1i, 1000000.0 * this.c.re, 1000000.0 * this.c.im);
+  h1r = this.c.re;  h1i = this.c.im;
+
+  this.c.cx_inv(gd, sw * cjd);
+  this.c.cx_inv(rsd + this.c.re, this.c.im);
+  this.c.cx_inv(1.0 / 220000.0 + this.c.re, this.c.im);  fr = this.c.re;  fi = this.c.im;
+  this.c.cx_inv(9400.0, -1.0 / (sw * 0.00000011));
+  this.c.cx_mul(-fr, -fi, this.c.re, this.c.im);  br = this.c.re;  bi = this.c.im;
+  this.c.cx_mul(h1r, h1i, br, bi);  h2r = this.c.re;  h2i = this.c.im;
+
+  ga_ = 1.0 / (1000.0 + ta_t);
+  this.c.cx_inv(tb_t, -1.0 / (sw * 0.00000001));  y8r = this.c.re;  y8i = this.c.im;
+  this.c.cx_inv(1000000.0, -1.0 / (sw * 0.0000001));
+  ybr = 1.0 / 6800.0 + 0.00001 + this.c.re;  ybi = sw * 0.00000001 + this.c.im;
+  this.c.cx_mul(ga_ + y8r + 1.0 / 6800.0, y8i, ybr, ybi);
+  dr = this.c.re - 1.0 / (6800.0 * 6800.0);  di = this.c.im;
+  this.c.cx_inv(dr, di);
+  this.c.cx_mul(h2r, h2i, ga_ / 6800.0 * this.c.re, ga_ / 6800.0 * this.c.im);
+  hr = this.c.re;  hi = this.c.im;
+
+  this.c.cx_inv(1000000.0, -1.0 / (sw * 0.0000001));
+  this.c.cx_mul(hr, hi, 1000000.0 * this.c.re, 1000000.0 * this.c.im);
+  this.c.re * this.c.re + this.c.im * this.c.im;
+);
+
+function kl_lu(m, pv, n) local(k, i, j, p, mx, t, f) (
+  k = 0;
+  while (k < n) (
+    p = k;  mx = abs(m[k * n + k]);  i = k + 1;
+    while (i < n) ( abs(m[i * n + k]) > mx ? ( mx = abs(m[i * n + k]);  p = i; );  i += 1; );
+    pv[k] = p;
+    p != k ? ( j = 0;  while (j < n) ( t = m[k * n + j];  m[k * n + j] = m[p * n + j];
+                                       m[p * n + j] = t;  j += 1; ); );
+    t = 1.0 / m[k * n + k];  i = k + 1;
+    while (i < n) (
+      m[i * n + k] *= t;  f = m[i * n + k];
+      f !== 0.0 ? ( j = k + 1;  while (j < n) ( m[i * n + j] -= f * m[k * n + j];  j += 1; ); );
+      i += 1;
+    );
+    k += 1;
+  );
+);
+function kl_lus(m, pv, n, b) local(k, i, j, t) (
+  k = 0;  while (k < n) ( i = pv[k];  i != k ? ( t = b[k];  b[k] = b[i];  b[i] = t; );  k += 1; );
+  i = 1;  while (i < n) ( t = b[i];  j = 0;  while (j < i) ( t -= m[i * n + j] * b[j];  j += 1; );
+                          b[i] = t;  i += 1; );
+  i = n - 1;
+  while (i >= 0) ( t = b[i];  j = i + 1;  while (j < n) ( t -= m[i * n + j] * b[j];  j += 1; );
+                   b[i] = t / m[i * n + i];  i -= 1; );
+);
+
+function kl_g2(m, a, b, g) ( m[a * 9] += g;  m[b * 9] += g;  m[a * 8 + b] -= g;  m[b * 8 + a] -= g; );
+function kl_g1(m, a, g) ( m[a * 9] += g; );
+
+function kl_alloc() instance(mat0, pv0, x10, mat1, pv1, x11, rhs) (
+  mat0 = freemem;  freemem += 64;  pv0 = freemem;  freemem += 8;  x10 = freemem;  freemem += 8;
+  mat1 = freemem;  freemem += 64;  pv1 = freemem;  freemem += 8;  x11 = freemem;  freemem += 8;
+  rhs = freemem;  freemem += 8;
+);
+
+function kl_build(m, pv, x1, mode, rp, rq, kg) instance(gc3, gc4, gc5, gc6, gc10, gc11, gc12,
+  gc13, gc16) local(k6, k11, k12, gf) (
+  memset(m, 0, 64);
+  k6 = 1.0 / (1.0 + 1000.0 * gc6);  k11 = 1.0 / (1.0 + 22000.0 * gc11);
+  k12 = 1.0 / (1.0 + 12000.0 * gc12);
+  kl_g1(m, 0, gc3);
+  kl_g2(m, 0, 1, 0.0001 + gc5);
+  kl_g1(m, 1, 1.0 / rp);
+  kl_g2(m, 0, 2, 1.0 / 1500.0);
+  kl_g1(m, 2, gc16);
+  kl_g2(m, 2, 6, 1.0 / 15000.0);
+  kl_g1(m, 3, 1.0 / 5100.0 + gc4);
+  kl_g1(m, 3, 1.0 / 1500.0 + gc6 * k6);
+  kl_g2(m, 3, 4, 1.0 / rp);
+  kl_g1(m, 4, 1.0 / rq);
+  kl_g2(m, 5, 4, gc11 * k11);
+  kl_g2(m, 4, 6, 1.0 / (27000.0 * kg) + gc12 * k12);
+  kl_g2(m, 5, 6, 1.0 / 47000.0);
+  kl_g1(m, 5, gc10);
+  gf = 1.0 / 392000.0 + gc13;
+  m[54] += gf;  m[55] -= gf;
+  mode ? m[63] = 1.0 : m[62] = 1.0;
+  kl_lu(m, pv, 8);
+  memset(x1, 0, 8);  x1[5] = gc10;
+  kl_lus(m, pv, 8, x1);
+);
+
+function kl_set() instance(lrp, vs1, vs2, dis, dn, cjd, rsd, gc1, gc2, gc3, gc4, gc5, gc6, gc7,
+  gc8, gc9, gc10, gc11, gc12, gc13, gc14, gc15, gc16, gcj) (
+  vs1 = 2.98;
+  vs2 = 11.98;
+  dis = 0.00000258;  dn = 1.61;
+  cjd = 2.0 * 0.000000000000806;
+  rsd = 6.45;
+  gc1 = 2.0 * 0.0000001 * srate;    gc2 = 2.0 * 0.0000047 * srate;  gc3 = 2.0 * 0.0000001 * srate;
+  gc4 = 2.0 * 0.000000068 * srate;  gc5 = 2.0 * 0.000000068 * srate;
+  gc6 = 2.0 * 0.00000039 * srate;   gc7 = 2.0 * 0.000000082 * srate;
+  gc8 = 2.0 * 0.00000000039 * srate; gc9 = 2.0 * 0.000001 * srate;  gc10 = 2.0 * 0.000001 * srate;
+  gc11 = 2.0 * 0.0000000022 * srate; gc12 = 2.0 * 0.000000027 * srate;
+  gc13 = 2.0 * 0.00000000082 * srate; gc14 = 2.0 * 0.0000000039 * srate;
+  gc15 = 2.0 * 0.0000047 * srate;   gc16 = 2.0 * 0.000001 * srate;
+  gcj = 2.0 * cjd * srate;
+  lrp = -1.0;
+  this.sP.sm_set();  this.sQ.sm_set();  this.sTa.sm_set();  this.sTb.sm_set();
+  this.sKf.sm_set();  this.sKg.sm_set();  this.sIs.sm_set();
+);
+
+function kl_targets(dpct, tpct, krf, krg, kis) instance(dis, p_t, q_t, ta_t, tb_t, kf_t, kg_t,
+  is_t) (
+  p_t = 100000.0 * dpct / 100.0 + 0.001;
+  q_t = 100000.0 * (1.0 - dpct / 100.0) + 0.001;
+  ta_t = 10000.0 * (1.0 - tpct / 100.0) + 0.001;
+  tb_t = 10000.0 * tpct / 100.0 + 0.001;
+  kf_t = krf;  kg_t = krg;  is_t = dis * kis;
+);
+
+function kl_reset() instance(p_t, q_t, ta_t, tb_t, kf_t, kg_t, is_t, vc1, ic1, vc2, ic2, vc3,
+  ic3, vc4, ic4, vc5, ic5, vc6, ic6, vc7, ic7, vc8, ic8, vc9, ic9, vc10, ic10, vc11, ic11,
+  vc12, ic12, vc13, ic13, vc14, ic14, vc15, ic15, vc16, ic16, vcj, icj, out) (
+  vc1 = ic1 = vc2 = ic2 = vc3 = ic3 = vc4 = ic4 = vc5 = ic5 = vc6 = ic6 = vc7 = ic7 = 0.0;
+  vc8 = ic8 = vc9 = ic9 = vc10 = ic10 = vc11 = ic11 = vc12 = ic12 = vc13 = ic13 = 0.0;
+  vc14 = ic14 = vc15 = ic15 = vc16 = ic16 = vcj = icj = out = 0.0;
+  this.d.v = 0.0;
+  this.sP.smg_reset(p_t);  this.sQ.smg_reset(q_t);  this.sTa.smg_reset(ta_t);
+  this.sTb.smg_reset(tb_t);  this.sKf.smg_reset(kf_t);  this.sKg.smg_reset(kg_t);
+  this.sIs.smg_reset(is_t);
+);
+
+function kl_tick(vin)
+  instance(mat0, pv0, x10, mat1, pv1, x11, rhs, lrp, lrq, lkg, ok1, vs1, vs2, dn, rsd, gc1, gc2, gc3, gc4, gc5, gc6, gc7, gc8, gc9, gc10, gc11,
+    gc12, gc13, gc14, gc15, gc16, gcj, p_t, q_t, ta_t, tb_t, kf_t, kg_t, is_t, vc1, ic1, vc2,
+    ic2, vc3, ic3, vc4, ic4, vc5, ic5, vc6, ic6, vc7, ic7, vc8, ic8, vc9, ic9, vc10, ic10,
+    vc11, ic11, vc12, ic12, vc13, ic13, vc14, ic14, vc15, ic15, vc16, ic16, vcj, icj, out)
+  local(rp, rq, rta, rtb, kf, kg, h1, k1, gs1, is1, vp1, i1, vb, h2, h3, h4, h5, h6, k6, gs6,
+    is6, h7, h8, h9, k9, gs9, is9, h10, h11, k11, gs11, is11, h12, k12, gs12, is12, h13, hj,
+    gl, rh, dd, ga, ib, gf8, ua, uc, mode2, a2fix, done, f0, f1, p0, p1, gn, jn, vn, f, vo1,
+    rail1, a2, ve, vg, vm, vq, vp, vs, vj, vh, i, h14, h16, x1, r, gy, gz, w2, x2, o2, d2, h15, k15, gs15,
+    is15, gser, tt, oo) (
+  rp  = this.sP.smg(p_t);   rq  = this.sQ.smg(q_t);
+  rta = this.sTa.smg(ta_t); rtb = this.sTb.smg(tb_t);
+  kf  = this.sKf.smg(kf_t); kg  = this.sKg.smg(kg_t);
+  this.d.dpr_set(this.sIs.smg(is_t), dn * VT, 1.0, 1.0);
+
+  h1 = gc1 * vc1 + ic1;  k1 = 1.0 / (1.0 + 10000.0 * gc1);  gs1 = gc1 * k1;  is1 = h1 * k1;
+  vp1 = (gs1 * vin - is1) / (gs1 + 0.000001);
+  i1 = 0.000001 * vp1;  ic1 = dnz(i1);  vc1 = dnz(vin - vp1 - 10000.0 * i1);
+  vb = min(max(vp1, -vs1), vs1);
+
+  h3 = gc3 * vc3 + ic3;  h4 = gc4 * vc4 + ic4;  h5 = gc5 * vc5 + ic5;  h16 = gc16 * vc16 + ic16;
+  h6 = gc6 * vc6 + ic6;  k6 = 1.0 / (1.0 + 1000.0 * gc6);   gs6 = gc6 * k6;   is6 = h6 * k6;
+  h11 = gc11 * vc11 + ic11;  k11 = 1.0 / (1.0 + 22000.0 * gc11);  gs11 = gc11 * k11;  is11 = h11 * k11;
+  h12 = gc12 * vc12 + ic12;  k12 = 1.0 / (1.0 + 12000.0 * gc12);  gs12 = gc12 * k12;  is12 = h12 * k12;
+  h13 = gc13 * vc13 + ic13;  h10 = gc10 * vc10 + ic10;  hj = gcj * vcj + icj;
+  h9 = gc9 * vc9 + ic9;  k9 = 1.0 / (1.0 + 1000.0 * gc9);  gs9 = gc9 * k9;  is9 = h9 * k9;
+
+  h7 = gc7 * vc7 + ic7;  h8 = gc8 * vc8 + ic8;
+  gl = 1.0 / (15000.0 * kf) + gc7;  rh = 2000.0 + rq;  dd = gl + 1.0 / rh;
+  ga = gl / (rh * dd);  ib = h7 / (rh * dd);
+  gf8 = 1.0 / 422000.0 + gc8;
+  ua = 1.0 + ga / gf8;  uc = -(ib + h8) / gf8;
+
+  (rp !== lrp || rq !== lrq || kg !== lkg) ? (
+    this.kl_build(mat0, pv0, x10, 0, rp, rq, kg);
+    lrp = rp;  lrq = rq;  lkg = kg;  ok1 = 0;
+  );
+
+  mode2 = 0;  a2fix = 0.0;  done = 0;
+  while (!done) (
+    (mode2 && !ok1) ? ( this.kl_build(mat1, pv1, x11, 1, rp, rq, kg);  ok1 = 1; );
+    r = rhs;
+    r[0] = gc3 * vb - h3 + h5;
+    r[1] = -h5;
+    r[2] = h16;
+    r[3] = (1.0 / 5100.0 + gc4) * vb - h4 + is6;
+    r[4] = is12 - is11;
+    r[5] = is11 - h10;
+    r[6] = h13 - is12;
+    r[7] = a2fix;
+    mode2 ? ( kl_lus(mat1, pv1, 8, r);  x1 = x11; ) : ( kl_lus(mat0, pv0, 8, r);  x1 = x10; );
+    f0 = r[1];  f1 = x1[1];  p0 = r[5];  p1 = x1[5];
+
+    rail1 = 0;
+    gn = gs9 * (1.0 - ua * f1) + gcj + gc10 * (1.0 - p1);
+    jn = gs9 * (ua * f0 + uc) - is9 + hj + gc10 * p0 + h10;
+    vn = this.d.dpr_solve_rs(gn, jn, rsd, NEWTON_TOL, NEWTON_MAX);
+    f = f0 + f1 * vn;  vo1 = ua * f + uc;
+    abs(vo1) > vs1 ? (
+      rail1 = 1;  vo1 = vo1 > 0.0 ? vs1 : -vs1;
+      gn = gs9 + gcj + gc10 * (1.0 - p1);
+      jn = gs9 * vo1 - is9 + hj + gc10 * p0 + h10;
+      vn = this.d.dpr_solve_rs(gn, jn, rsd, NEWTON_TOL, NEWTON_MAX);
+      f = f0 + f1 * vn;
+    );
+    a2 = r[7] + x1[7] * vn;
+    (!mode2 && abs(a2) > vs2) ? ( mode2 = 1;  a2fix = a2 > 0.0 ? vs2 : -vs2; ) : done = 1;
+  );
+  ve = r[0] + x1[0] * vn;  vg = r[2] + x1[2] * vn;  vm = r[3] + x1[3] * vn;
+  vq = r[4] + x1[4] * vn;  vp = p0 + p1 * vn;        vs = r[6] + x1[6] * vn;
+  vj = rail1 ? (gf8 * vo1 + h8 + ib) / (ga + gf8) : f;
+  vh = (gl * vj - h7) / dd;
+
+  ic3 = dnz(gc3 * (vb - ve) - h3);    vc3 = dnz(vb - ve);
+  ic5 = dnz(gc5 * (ve - f) - h5);     vc5 = dnz(ve - f);
+  ic16 = dnz(gc16 * vg - h16);        vc16 = dnz(vg);
+  ic4 = dnz(gc4 * (vb - vm) - h4);    vc4 = dnz(vb - vm);
+  i = gs6 * vm - is6;                 ic6 = dnz(i);  vc6 = dnz(vm - 1000.0 * i);
+  i = gs11 * (vp - vq) - is11;        ic11 = dnz(i); vc11 = dnz(vp - vq - 22000.0 * i);
+  i = gs12 * (vq - vs) - is12;        ic12 = dnz(i); vc12 = dnz(vq - vs - 12000.0 * i);
+  ic13 = dnz(gc13 * (vs - a2) - h13); vc13 = dnz(vs - a2);
+  ic10 = dnz(gc10 * (vn - vp) - h10); vc10 = dnz(vn - vp);
+  icj = dnz(gcj * vn - hj);           vcj = dnz(vn);
+  i = gs9 * (vo1 - vn) - is9;         ic9 = dnz(i);  vc9 = dnz(vo1 - vn - 1000.0 * i);
+  ic7 = dnz(gc7 * (vj - vh) - h7);    vc7 = dnz(vj - vh);
+  ic8 = dnz(gc8 * (vj - vo1) - h8);   vc8 = dnz(vj - vo1);
+
+  h14 = gc14 * vc14 + ic14;
+  gy = 1.0 / (1800.0 + rta);  gz = 1.0 / (rtb + 4700.0);
+  w2 = ((gy - gz) * a2 + (100000.0 * gz + 1.0) * h14) / (gy + gz + (100000.0 * gz + 1.0) * gc14);
+  o2 = -(a2 + 100000.0 * (gc14 * w2 - h14));  x2 = 0.0;
+  abs(o2) > vs2 ? (
+    o2 = o2 > 0.0 ? vs2 : -vs2;
+    d2 = (gy + gz + gc14) * (0.00002 + gc14) - gc14 * gc14;
+    w2 = ((gy * a2 + gz * o2 + h14) * (0.00002 + gc14) + gc14 * ((a2 + o2) * 0.00001 - h14)) / d2;
+    x2 = ((gy + gz + gc14) * ((a2 + o2) * 0.00001 - h14) + gc14 * (gy * a2 + gz * o2 + h14)) / d2;
+  );
+  ic14 = dnz(gc14 * (w2 - x2) - h14);  vc14 = dnz(w2 - x2);
+
+  h15 = gc15 * vc15 + ic15;  k15 = 1.0 / (1.0 + 560.0 * gc15);  gs15 = gc15 * k15;  is15 = h15 * k15;
+  h2 = gc2 * vc2 + ic2;
+  gser = 1.0 / 68560.0;
+  d2 = (gc2 + 0.00001 + gser) * (gs15 + 0.00011 + gser) - gser * gser;
+  tt = ((gc2 * vb - h2) * (gs15 + 0.00011 + gser) + gser * (gs15 * o2 - is15)) / d2;
+  oo = ((gc2 + 0.00001 + gser) * (gs15 * o2 - is15) + gser * (gc2 * vb - h2)) / d2;
+  i = gs15 * (o2 - oo) - is15;  ic15 = dnz(i);  vc15 = dnz(o2 - oo - 560.0 * i);
+  ic2 = dnz(gc2 * (vb - tt) - h2);  vc2 = dnz(vb - tt);
+  out = oo;
+);
+
+function kl_run(vin, active) instance(on, out) (
+  active ? (
+    !on ? this.kl_reset();
+    on = 1;
+    this.kl_tick(vin);
+  ) : (
+    on = 0;  out = 0.0;
+  );
+  out;
+);
+
+function cx_div(ar, ai, br, bi) instance(re, im) local(m, t) (
+  m = br * br + bi * bi;  t = (ar * br + ai * bi) / m;  im = (ai * br - ar * bi) / m;  re = t;
+);
+
+function kl_resp2(w) instance(dis, dn, cjd, rsd, p_t, q_t, ta_t, tb_t)
+  local(sw, br, bi, y5r, y5i, t1r, t1i, t2r, t2i, er, ei, fr, fi, gr, gi, zr, zi, o1r, o1i,
+    y4r, y4i, y6r, y6i, y11r, y11i, y12r, y12i, y9r, y9i, ynr, ynn, dmr, dmi, cqr, cqi, dqr,
+    dqi, rqr, rqi, cpr, cpi, dpr, dpi, rpr, rpi, dnr, dni, rnr, rni, nr, ni, pr, pi_, qr, qi,
+    ar, ai, gy, gz, tw_r, tw_i, o2r, o2i, y15r, y15i, d1r, d1i, d2r, d2i, orr, oi, gser) (
+  sw = 2.0 * srate * tan(0.5 * w);
+
+  this.c.cx_div(1000000.0, 0.0, 1010000.0, -1.0 / (sw * 0.0000001));  br = this.c.re;  bi = this.c.im;
+
+  y5r = 0.0001;  y5i = sw * 0.000000068;
+  this.c.cx_mul(y5r, y5i, y5r, y5i);  this.c.cx_div(this.c.re, this.c.im, y5r + 1.0 / p_t, y5i);
+  t1r = this.c.re;  t1i = this.c.im;
+  this.c.cx_div(1.0 / (1500.0 * 1500.0), 0.0, 1.0 / 1500.0 + 1.0 / 15000.0, sw * 0.000001);
+  t2r = this.c.re;  t2i = this.c.im;
+  this.c.cx_mul(0.0, sw * 0.0000001, br, bi);
+  this.c.cx_div(this.c.re, this.c.im, y5r + 1.0 / 1500.0 - t1r - t2r, sw * 0.0000001 + y5i - t1i - t2i);
+  er = this.c.re;  ei = this.c.im;
+  this.c.cx_mul(y5r, y5i, er, ei);  this.c.cx_div(this.c.re, this.c.im, y5r + 1.0 / p_t, y5i);
+  fr = this.c.re;  fi = this.c.im;
+  this.c.cx_div(er / 1500.0, ei / 1500.0, 1.0 / 1500.0 + 1.0 / 15000.0, sw * 0.000001);
+  gr = this.c.re;  gi = this.c.im;
+
+  this.c.cx_inv(1.0 / 15000.0, sw * 0.000000082);  zr = this.c.re + 2000.0 + q_t;  zi = this.c.im;
+  this.c.cx_mul(1.0 / 422000.0, sw * 0.00000000039, zr, zi);
+  this.c.cx_div(fr, fi, this.c.re, this.c.im);  o1r = fr + this.c.re;  o1i = fi + this.c.im;
+
+  y4r = 1.0 / 5100.0;  y4i = sw * 0.000000068;
+  this.c.cx_inv(1000.0, -1.0 / (sw * 0.00000039));       y6r = this.c.re;   y6i = this.c.im;
+  this.c.cx_inv(22000.0, -1.0 / (sw * 0.0000000022));    y11r = this.c.re;  y11i = this.c.im;
+  this.c.cx_inv(12000.0, -1.0 / (sw * 0.000000027));     y12r = this.c.re;  y12i = this.c.im;
+  this.c.cx_inv(1000.0, -1.0 / (sw * 0.000001));         y9r = this.c.re;   y9i = this.c.im;
+  ynr = 1.0 / (rsd + dn * VT / (2.0 * dis));  ynn = sw * cjd;
+
+  dmr = y4r + 1.0 / 1500.0 + y6r + 1.0 / p_t;  dmi = y4i + y6i;
+  this.c.cx_mul(y4r, y4i, br, bi);  rqr = this.c.re;  rqi = this.c.im;
+  this.c.cx_div(1.0 / (p_t * p_t), 0.0, dmr, dmi);
+  dqr = 1.0 / p_t + 1.0 / q_t + 1.0 / 27000.0 + y12r + y11r - this.c.re;
+  dqi = y12i + y11i - this.c.im;
+  this.c.cx_div(rqr / p_t, rqi / p_t, dmr, dmi);  rqr = this.c.re;  rqi = this.c.im;
+  this.c.cx_mul(y11r, y11i, y11r, y11i);  this.c.cx_div(this.c.re, this.c.im, dqr, dqi);
+  dpr = y11r + 1.0 / 47000.0 - this.c.re;  dpi = y11i + sw * 0.000001 - this.c.im;
+  this.c.cx_mul(y11r, y11i, rqr, rqi);  this.c.cx_div(this.c.re, this.c.im, dqr, dqi);
+  rpr = this.c.re;  rpi = this.c.im;
+  this.c.cx_mul(0.0, sw * 0.000001, 0.0, sw * 0.000001);  this.c.cx_div(this.c.re, this.c.im, dpr, dpi);
+  dnr = y9r + ynr - this.c.re;  dni = sw * 0.000001 + y9i + ynn - this.c.im;
+  this.c.cx_mul(0.0, sw * 0.000001, rpr, rpi);  this.c.cx_div(this.c.re, this.c.im, dpr, dpi);
+  t1r = this.c.re;  t1i = this.c.im;
+  this.c.cx_mul(y9r, y9i, o1r, o1i);  rnr = this.c.re + t1r;  rni = this.c.im + t1i;
+
+  this.c.cx_div(rnr, rni, dnr, dni);  nr = this.c.re;  ni = this.c.im;
+  this.c.cx_mul(0.0, sw * 0.000001, nr, ni);
+  this.c.cx_div(rpr + this.c.re, rpi + this.c.im, dpr, dpi);  pr = this.c.re;  pi_ = this.c.im;
+  this.c.cx_mul(y11r, y11i, pr, pi_);
+  this.c.cx_div(rqr + this.c.re, rqi + this.c.im, dqr, dqi);  qr = this.c.re;  qi = this.c.im;
+
+  this.c.cx_mul(qr, qi, 1.0 / 27000.0 + y12r, y12i);
+  this.c.cx_div(-(gr / 15000.0 + pr / 47000.0 + this.c.re), -(gi / 15000.0 + pi_ / 47000.0 + this.c.im),
+                1.0 / 392000.0, sw * 0.00000000082);
+  ar = this.c.re;  ai = this.c.im;
+
+  gy = 1.0 / (1800.0 + ta_t);  gz = 1.0 / (tb_t + 4700.0);
+  this.c.cx_div((gy - gz) * ar, (gy - gz) * ai, gy + gz, (100000.0 * gz + 1.0) * sw * 0.0000000039);
+  tw_r = this.c.re;  tw_i = this.c.im;
+  this.c.cx_mul(0.0, 100000.0 * sw * 0.0000000039, tw_r, tw_i);
+  o2r = -(ar + this.c.re);  o2i = -(ai + this.c.im);
+
+  this.c.cx_inv(560.0, -1.0 / (sw * 0.0000047));  y15r = this.c.re;  y15i = this.c.im;
+  gser = 1.0 / 68560.0;
+  d1r = 0.00001 + gser;  d1i = sw * 0.0000047;
+  d2r = y15r + 0.00011 + gser;  d2i = y15i;
+  this.c.cx_mul(d1r, d1i, d2r, d2i);  t1r = this.c.re - gser * gser;  t1i = this.c.im;
+  this.c.cx_mul(y15r, y15i, o2r, o2i);  this.c.cx_mul(d1r, d1i, this.c.re, this.c.im);
+  t2r = this.c.re;  t2i = this.c.im;
+  this.c.cx_mul(0.0, sw * 0.0000047, br, bi);
+  this.c.cx_div(t2r + gser * this.c.re, t2i + gser * this.c.im, t1r, t1i);
+  orr = this.c.re;  oi = this.c.im;
+  orr * orr + oi * oi;
+);
+
+left.ts.od_ts808();   left.ts.od_set();   right.ts.od_ts808();  right.ts.od_set();
+left.sd.od_sd1();     left.sd.od_set();   right.sd.od_sd1();    right.sd.od_set();
+left.rt.rat_set();    right.rt.rat_set();
+left.bb1.bb_issue1(); left.bb1.bb_set();  right.bb1.bb_issue1(); right.bb1.bb_set();
+left.bb2.bb_issue2(); left.bb2.bb_set();  right.bb2.bb_issue2(); right.bb2.bb_set();
+left.kl.kl_alloc();   left.kl.kl_set();   right.kl.kl_alloc();  right.kl.kl_set();
+
+smIn.sm_set();  smOut.sm_set();  smMix.sm_set();  smMono.sm_set();
+smAgTs.sm_set();  smAgSd.sm_set();  smAgRt.sm_set();  smAgB1.sm_set();  smAgB2.sm_set();  smAgKl.sm_set();
+smWTs.sm_set();  smWSd.sm_set();  smWRt.sm_set();  smWB1.sm_set();  smWB2.sm_set();  smWKl.sm_set();
+ui_key_last = -1;
+
+@slider
+analog01 = analog_pct / 100.0;
+chan_id <= 0 ? ( chan_id = chid_next(); sliderchange(chan_id); ) : chid_seen(chan_id);
+id.rng_seed(chan_id);
+tolp.tol_pair(id.rng(), id.rng(), TOL_R,  analog01);  tolRfL = tolp.tolA;  tolRfR = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_R,  analog01);  tolR6L = tolp.tolA;  tolR6R = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_IS, analog01);  tolIsL = tolp.tolA;  tolIsR = tolp.tolB;
+
+left.ts.od_targets(drive_pct, tone_pct, tolRfL, tolR6L, tolIsL);
+right.ts.od_targets(drive_pct, tone_pct, tolRfR, tolR6R, tolIsR);
+left.sd.od_targets(drive_pct, tone_pct, tolRfL, tolR6L, tolIsL);
+right.sd.od_targets(drive_pct, tone_pct, tolRfR, tolR6R, tolIsR);
+left.rt.rat_targets(drive_pct, tone_pct, tolRfL, tolR6L, tolIsL);
+right.rt.rat_targets(drive_pct, tone_pct, tolRfR, tolR6R, tolIsR);
+left.bb1.bb_targets(drive_pct, tone_pct, tolRfL, tolR6L, tolIsL);
+right.bb1.bb_targets(drive_pct, tone_pct, tolRfR, tolR6R, tolIsR);
+left.bb2.bb_targets(drive_pct, tone_pct, tolRfL, tolR6L, tolIsL);
+right.bb2.bb_targets(drive_pct, tone_pct, tolRfR, tolR6R, tolIsR);
+left.kl.kl_targets(drive_pct, tone_pct, tolRfL, tolR6L, tolIsL);
+right.kl.kl_targets(drive_pct, tone_pct, tolRfR, tolR6R, tolIsR);
+
+agts_t = ag_at(ag_ts, left.ts.od_agu(drive_pct));
+agsd_t = ag_at(ag_sd, left.sd.od_agu(drive_pct));
+agrt_t = ag_at(ag_rt, left.rt.rat_agu(drive_pct));
+agb1_t = ag_at(ag_b1, left.bb1.bb_agu(drive_pct));
+agb2_t = ag_at(ag_b2, left.bb2.bb_agu(drive_pct));
+agkl_t = ag_at(ag_kl, acos(1.0 - 2.0 * drive_pct / 100.0) / $pi);
+wts_t  = model == 0 ? 1.0 : 0.0;
+wsd_t  = model == 1 ? 1.0 : 0.0;
+wrt_t  = model == 2 ? 1.0 : 0.0;
+wb1_t  = model == 3 ? 1.0 : 0.0;
+wb2_t  = model == 4 ? 1.0 : 0.0;
+wkl_t  = model == 5 ? 1.0 : 0.0;
+
+in_t  = V_REF * db2lin(in_db);
+out_t = db2lin(out_db) / V_REF * AG_TRIM;
+mix_t = mix_pct / 100.0;
+
+@block
+
+stereo_t = (mono == 0 && num_ch >= 2) ? 1.0 : 0.0;
+
+@sample
+dryL = spl0;  dryR = spl1;
+inS  = smIn.sm(in_t);
+outS = smOut.sm(out_t);
+mixS = snap01(smMix.sm(mix_t));
+wR   = snap01(smMono.sm(stereo_t));
+wTs  = snap01(smWTs.sm(wts_t));
+wSd  = snap01(smWSd.sm(wsd_t));
+wRt  = snap01(smWRt.sm(wrt_t));
+wB1  = snap01(smWB1.sm(wb1_t));
+wB2  = snap01(smWB2.sm(wb2_t));
+wKl  = snap01(smWKl.sm(wkl_t));
+gTs  = wTs * smAgTs.sm(agts_t) * outS;
+gSd  = wSd * smAgSd.sm(agsd_t) * outS;
+gRt  = wRt * smAgRt.sm(agrt_t) * outS;
+gB1  = wB1 * smAgB1.sm(agb1_t) * outS;
+gB2  = wB2 * smAgB2.sm(agb2_t) * outS;
+gKl  = wKl * smAgKl.sm(agkl_t) * outS;
+aTs  = wTs > 0.0 || wts_t > 0.0;
+aSd  = wSd > 0.0 || wsd_t > 0.0;
+aRt  = wRt > 0.0 || wrt_t > 0.0;
+aB1  = wB1 > 0.0 || wb1_t > 0.0;
+aB2  = wB2 > 0.0 || wb2_t > 0.0;
+aKl  = wKl > 0.0 || wkl_t > 0.0;
+runR   = wR > 0.0 || stereo_t > 0.0;
+
+wetL = gTs * left.ts.od_run(dryL * inS, aTs) + gSd * left.sd.od_run(dryL * inS, aSd)
+     + gRt * left.rt.rat_run(dryL * inS, aRt) + gB1 * left.bb1.bb_run(dryL * inS, aB1)
+     + gB2 * left.bb2.bb_run(dryL * inS, aB2) + gKl * left.kl.kl_run(dryL * inS, aKl);
+wetR = gTs * right.ts.od_run(dryR * inS, runR && aTs) + gSd * right.sd.od_run(dryR * inS, runR && aSd)
+     + gRt * right.rt.rat_run(dryR * inS, runR && aRt) + gB1 * right.bb1.bb_run(dryR * inS, runR && aB1)
+     + gB2 * right.bb2.bb_run(dryR * inS, runR && aB2) + gKl * right.kl.kl_run(dryR * inS, runR && aKl);
+wetR = wetL + (wetR - wetL) * wR;
+
+spl0 = dryL * (1.0 - mixS) + wetL * mixS;
+spl1 = dryR * (1.0 - mixS) + wetR * mixS;
+
+@gfx 520 240
+
+gfx_setfont(1, "Arial", 16);
+gfx_setfont(2, "Arial", 12);
+ui_pad = 12;
+ui_px = ui_pad;
+ui_py = ui_pad + 22;
+ui_pw = gfx_w - 2 * ui_pad;
+ui_ph = gfx_h - ui_py - ui_pad;
+
+(ui_pw >= 16 && ui_ph >= 16) ? (
+  spa.spa_axis(ui_pw, UI_FMIN, UI_FMAX);
+  ui_cols = spa.cols;
+  ui_key = (model * 1000 + drive_pct) * 1000 + tone_pct;
+  (ui_key !== ui_key_last || ui_cols != ui_cols_last) ? (
+    ui_key_last = ui_key;
+    ui_cols_last = ui_cols;
+    model == 5 ? (
+      ui.kl.kl_set();
+      ui.kl.kl_targets(drive_pct, tone_pct, 1.0, 1.0, 1.0);
+    ) : model >= 3 ? (
+      model == 3 ? ui.bb.bb_issue1() : ui.bb.bb_issue2();
+      ui.bb.bb_set();
+      ui.bb.bb_targets(drive_pct, tone_pct, 1.0, 1.0, 1.0);
+    ) : model == 2 ? (
+      ui.rat.rat_set();
+      ui.rat.rat_targets(drive_pct, tone_pct, 1.0, 1.0, 1.0);
+    ) : (
+      model == 0 ? ui.od_ts808() : ui.od_sd1();
+      ui.od_targets(drive_pct, tone_pct, 1.0, 1.0, 1.0);
+    );
+    ui_pk = -1000.0;
+    ui_c = 0;
+    loop(ui_cols,
+      ui_w = 2.0 * $pi * spa.spa_hz(ui_c) / srate;
+      ui_db = 10.0 * log10(max(model == 5 ? ui.kl.kl_resp2(ui_w) : model >= 3 ? ui.bb.bb_resp2(ui_w)
+                             : model == 2 ? ui.rat.rat_resp2(ui_w) : ui.od_resp2(ui_w), DENORM));
+      curvebuf[ui_c] = ui_db;
+      ui_pk = max(ui_pk, ui_db);
+      ui_c += 1;
+    );
+    ui_c = 0;
+    loop(ui_cols, curvebuf[ui_c] -= ui_pk; ui_c += 1; );
+  );
+
+  gfx_setfont(1);
+  gfx_r = gfx_g = gfx_b = 0.72; gfx_a = 1.0;
+  gfx_x = ui_pad; gfx_y = ui_pad;
+  gfx_drawstr("Overdrive");
+  gfx_r = 0.09; gfx_g = 0.09; gfx_b = 0.11; gfx_a = 1.0;
+  gfx_rect(ui_px, ui_py, ui_pw, ui_ph);
+  spa.spa_grid(ui_px, ui_py, ui_pw, ui_ph, UI_FMIN, UI_FMAX, 2);
+  spq_db_curve(curvebuf, ui_cols, ui_px, ui_py, ui_pw, ui_ph,
+               CURVE_TOP, CURVE_BOT, 0.95, 0.62, 0.25, 0);
+);

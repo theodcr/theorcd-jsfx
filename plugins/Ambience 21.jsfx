@@ -1,0 +1,245 @@
+desc:Ambience 21
+Version: 0.1.0
+author: Théo Delecour
+tags: reverb room ambience
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Ambience 21.md
+about:
+  Ambience 21 -- short room ambience reverb with five early-build colors
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Ambience 21.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_sat.jsfx-inc
+import lib/lib_alive.jsfx-inc
+import lib/lib_reverb.jsfx-inc
+
+slider1:mix_pct=100<0,100,1>Mix (%)
+slider2:predelay_ms=0<0,100,0.1:log>Pre-delay (ms)
+
+slider11:color=0<0,4,1{Room,Studio,Wood,Chamber,Digital}>Color
+slider12:size_ms=20<5,80,0.1:log>Size (ms)
+slider13:decay_s=0.4<0.1,1.0,0.01:log>Decay (s)
+
+slider21:hpf_hz=60<20,1000,1:log>HPF (Hz)
+slider22:lpf_hz=8000<1000,20000,10:log>LPF (Hz)
+
+slider31:analog_pct=0<0,100,1>Analog (%)
+slider32:chan_id=0<0,128,1>Channel ID (0 = auto)
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+
+ext_tail_size = -1;
+
+NCH         = 8;
+STEPS       = 4;
+NSTEP       = STEPS * NCH;
+NTAP        = 2;
+NCL         = NTAP * NCH;
+NCOL        = 5;
+NF          = 12;
+SIZE_MAX_MS = 80.0;
+PD_MAX_MS   = 100.0;
+DLEN_MIN    = 2.0;
+
+PHI_O      = 0.60;
+LC_HZ      = 80.0;
+SAT_DRIVE  = 2.0;
+TOL_LEN    = 0.03;
+TOL_FC     = 0.005;
+TOL_DRIVE  = 0.06;
+DRIFT_DAMP = 0.01;
+DRIFT_SPAN = 0.003;
+DRIFT_HZ   = 0.11;
+
+F_E0 = 0;  F_E1 = 1;
+F_DENS = 2;
+F_NACT = 3;
+F_KAP = 4;  F_DHZ = 5;
+F_CAL = 6;
+F_LCK = 7;
+F_ER = 8;
+F_BASE = 9;
+F_TRIM = 10;
+F_SPAN = 11;
+
+function col_row(i, e0, e1, dens, nact, kap, dhz, cal, lck, erdb, base, span, trim) local(r) (
+  r = ctab + i * NF;
+  r[F_E0] = e0;    r[F_E1] = e1;    r[F_DENS] = dens;  r[F_NACT] = nact;
+  r[F_KAP] = kap;  r[F_DHZ] = dhz;  r[F_CAL] = cal;    r[F_LCK] = lck;  r[F_ER] = erdb;
+  r[F_BASE] = base;  r[F_SPAN] = span;  r[F_TRIM] = trim;
+);
+
+(srate != last_sr) ? (
+  msmp = srate * 0.001;
+
+  freemem = 0;
+  ctab  = freemem;  freemem += NCOL * NF;
+
+  col_row(0,  0.0, -4.0, 0.8,  4,    0.35, 3000.0, 2226.0, 0.15, 0.0,  12.0, 4.6, 1.6926);
+  col_row(1,  0.0, -12.0, 0.5,  4,    0.30, 4000.0, 2970.0, 0.30, 3.0,  12.0, 4.6, 1.4040);
+  col_row(2,  0.0, -24.0, 0.4,  4,    1.00, 2500.0, 1403.0, 0.15, 4.0,  10.0, 4.6, 1.2974);
+  col_row(3,-15.0,   0.0, 1.0, 1,    0.60, 2000.0, 1554.0, 0.15, -2.0, 12.0, 3.5, 1.9531);
+  col_row(4,  0.0,  -6.0, 0.6,  1,    0.15, 5000.0, 3940.0, 0.15, -3.0, 28.0, 2.0, 1.9595);
+
+  dens_max = 0.0;  len_max = 0.0;
+  ic = 0;
+  loop(NCOL,
+    dens_max = max(dens_max, ctab[ic * NF + F_DENS]);
+    len_max = max(len_max, fdn_len_max(ctab[ic * NF + F_BASE], ctab[ic * NF + F_SPAN], NCH));
+    ic += 1;
+  );
+
+  bus   = freemem;  freemem += NCH;
+  wetv  = freemem;  freemem += NCH;
+  phiv  = freemem;  freemem += NCH;
+  dcoef = freemem;  freemem += NSTEP;
+  dlenv = freemem;  freemem += NSTEP;
+  polv  = freemem;  freemem += NSTEP;
+  dbl   = freemem;  freemem += STEPS;
+  ccoef = freemem;  freemem += NCL;
+  clenv = freemem;  freemem += NCL;
+  cgain = freemem;  freemem += NCL;
+
+  dfs_frac(phiv, NCH, PHI_O);
+  PHI_TOP = phiv[NCH - 1];
+  ihead = (1.0 + TOL_LEN) * (1.0 + DRIFT_SPAN);
+
+  clu.dlb_setbuf(freemem, NCH, ceil(SIZE_MAX_MS * msmp * (1.0 + TOL_LEN)) + 6);
+  freemem += NCH * clu.bsz;
+
+  istep = 0;
+  loop(STEPS,
+    dbl[istep] = ceil(SIZE_MAX_MS * msmp * dens_max / 2.0 ^ (istep + 1) * PHI_TOP * ihead) + 6;
+    istep += 1;
+  );
+  dif.dfs_setbuf(freemem, dbl);  freemem += dif.dsz;
+
+  fdn.fdn_setbuf(freemem, NCH, len_max * msmp);  freemem += fdn.fsz;
+
+  ipd = ceil(PD_MAX_MS * msmp) + 6;
+  pdL.dl_setbuf(freemem, ipd);  freemem += ipd;
+  pdR.dl_setbuf(freemem, ipd);  freemem += ipd;
+
+  dfs_pol(polv);
+
+  last_sr = srate;
+);
+
+mixsm.sm_set();    pdsm.sm_set(8);    ersm.sm_set(10);   wgsm.sm_set(10);
+dspsm.sm_set(10);  cszsm.sm_set(10);  sdLsm.sm_set(10);  sdRsm.sm_set(10);
+fdn.fdn_set_smooth(10);
+
+driftD.lfo_set(DRIFT_HZ);
+driftS.lfo_set(lfo_hz_b(DRIFT_HZ));
+
+@slider
+analog01 = min(1.0, max(0.0, analog_pct / 100.0));
+
+chan_id <= 0 ? ( chan_id = chid_next(); sliderchange(chan_id); ) : chid_seen(chan_id);
+id.rng_seed(chan_id);
+
+chan_id != drift_seeded_id ? (
+  driftD.lfo_seed(0.137 * chan_id);
+  driftS.lfo_seed(0.419 * chan_id + 0.5);
+  drift_seeded_id = chan_id;
+);
+
+col = min(NCOL - 1, max(0, floor(color + 0.5)));
+crow = ctab + col * NF;
+
+ks = 0;
+loop(STEPS,
+  kspan = ks < crow[F_NACT] ? crow[F_DENS] / 2.0 ^ (ks + 1) : 0.0;
+  kc = 0;
+  loop(NCH,
+    dcoef[ks * NCH + kc] = phiv[kc] * kspan * tol_mul(id.rng(), TOL_LEN, analog01);
+    kc += 1;
+  );
+  ks += 1;
+);
+
+kj = 0;  ksum = 0.0;
+loop(NTAP,
+  kc = 0;
+  loop(NCH,
+    ku = (kj + phiv[kc]) / NTAP;
+    ccoef[kj * NCH + kc] = ku * tol_mul(id.rng(), TOL_LEN, analog01);
+    cgain[kj * NCH + kc] = db2lin(crow[F_E0] + (crow[F_E1] - crow[F_E0]) * ku);
+    ksum += sqr(cgain[kj * NCH + kc]);
+    kc += 1;
+  );
+  kj += 1;
+);
+knorm = 1.0 / sqrt(ksum / NCH);
+kj = 0;  loop(NCL, cgain[kj] *= knorm;  kj += 1; );
+
+tfc.tol_pair(id.rng(), id.rng(), TOL_FC,    analog01);
+tdr.tol_pair(id.rng(), id.rng(), TOL_DRIVE, analog01);
+
+mix_t  = mix_pct / 100.0;
+tail_t = crow[F_TRIM];
+er_t   = crow[F_TRIM] * db2lin(crow[F_ER]);
+sdL_t  = SAT_DRIVE * analog01 * tdr.tolA;
+sdR_t  = SAT_DRIVE * analog01 * tdr.tolB;
+
+@block
+
+mono_l = num_ch >= 2 ? 0.0 : 1.0;
+mono_r = 1.0 - mono_l;
+
+msmp = srate * 0.001;
+nyq  = srate * 0.45;
+
+dmp_hz = crow[F_DHZ] * (1.0 + DRIFT_DAMP * analog01 * driftD.lfo_tick());
+span_m = 1.0 + DRIFT_SPAN * analog01 * driftS.lfo_tick();
+
+csz_t   = size_ms * msmp;
+dspan_t = csz_t * span_m;
+
+fdn.fdn_set_len(crow[F_BASE] * msmp, crow[F_SPAN]);
+fdn.fdn_set_decay(decay_s, dmp_hz, crow[F_KAP], LC_HZ, crow[F_LCK], crow[F_CAL]);
+wgain_t = tail_t * fdn.norm;
+
+pd_t = max(DLEN_MIN, predelay_ms * msmp);
+hpL.onepole_set(min(hpf_hz, nyq));
+hpR.onepole_set(min(hpf_hz, nyq));
+lpL.onepole_set(min(lpf_hz * tfc.tolA, nyq));
+lpR.onepole_set(min(lpf_hz * tfc.tolB, nyq));
+
+@sample
+
+xl = sat_shape(spl0, sdLsm.sm(sdL_t), 0.0);
+xr = sat_shape(spl0 * mono_l + spl1 * mono_r, sdRsm.sm(sdR_t), 0.0);
+hpL.onepole_tick(xl);  xl = lpL.onepole_tick(hpL.hp);
+hpR.onepole_tick(xr);  xr = lpR.onepole_tick(hpR.hp);
+pdL.dl_write(xl);      pdR.dl_write(xr);
+pd = pdsm.sm(pd_t);
+xl = pdL.dl_read_c(pd);
+xr = pdR.dl_read_c(pd);
+
+mtx_ramp(clenv, ccoef, cszsm.sm(csz_t), NCL, DLEN_MIN);
+mtx_ramp(dlenv, dcoef, dspsm.sm(dspan_t), NSTEP, DLEN_MIN);
+
+mtx_up2(bus, NCH, xl, xr);
+clu.dlb_taps_c(bus, clenv, cgain, NTAP);
+dif.dfs_tick(bus, dlenv, polv);
+fdn.fdn_tick(bus, wetv);
+
+dmw.mtx_down2(wetv, NCH);
+dme.mtx_down2(bus, NCH);
+wg  = wgsm.sm(wgain_t);
+erg = ersm.sm(er_t);
+m   = mixsm.sm(mix_t);
+wgl = dmw.outL * wg + dme.outL * erg;
+wgr = dmw.outR * wg + dme.outR * erg;
+spl0 = spl0 * (1.0 - m) + wgl * m;
+spl1 = spl1 * (1.0 - m) + wgr * m;

@@ -1,0 +1,230 @@
+desc:Doublement
+Version: 0.1.0
+author: Théo Delecour
+tags: doubler pitch delay
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Doublement.md
+about:
+  Doublement -- micro pitch shifting and delay doubler effect
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Doublement.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_alive.jsfx-inc
+
+slider1:detune_cents=9<0,25,0.1>Detune (cents)
+slider2:delay_ms=20<0,50,0.1>Delay (ms)
+slider3:dly_spread_pct=25<0,75,1>Delay spread (%)
+
+slider11:hpf_hz=120<60,300,1:log>HPF (Hz)
+slider12:lpf_hz=20000<2000,20000,10:log>LPF (Hz)
+
+slider21:width_pct=100<0,200,1>Width (%)
+slider22:wet_db=-10<-30,6,0.1>Wet (dB)
+slider23:dry_db=0<-30,0,0.1>Dry (dB)
+
+slider31:analog_pct=0<0,100,1>Analog (%)
+slider32:chan_id=0<0,128,1>Channel ID (0 = auto)
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+nyq = srate * 0.45;
+
+L_MS       = 50.0;
+
+XF_MS      = 20.0;
+
+DLY_MAX_MS = 50.0;
+DET_MAX_C  = 25.0;
+SPRD_MAX_PCT = 75.0;
+
+HPF_Q      = 0.70710678118655;
+LPF_Q      = 0.70710678118655;
+LPF_OFF_HZ = 20000.0;
+LP_DZ      = 0.000000001;
+LP_EPS     = 0.0001;
+CENTS_DIV  = 1200.0;
+WET_OFF_DB = -30.0;
+WET_EPS    = 0.0001;
+DRY_OFF_DB = -30.0;
+DRY_EPS    = 0.0001;
+
+TOL_TIME   = 0.02;
+DRIFT_HZ   = 0.09;
+DRIFT_D    = 0.15;
+PH_RATE_C  = 1.0;
+
+XTALK_DB   = -55.0;
+XTALK_HF   = 4000.0;
+
+wlen_samp = L_MS  * 0.001 * srate;
+fade_samp = XF_MS * 0.001 * srate;
+delta_max = 0.5 * (2.0 ^ (DET_MAX_C / CENTS_DIV) - 2.0 ^ (-DET_MAX_C / CENTS_DIV))
+            * (1.0 + DRIFT_D);
+fade_max  = delta_max * fade_samp;
+off_max   = 3.0 + DLY_MAX_MS * (1.0 + SPRD_MAX_PCT / 100.0) * (1.0 + TOL_TIME)
+            * 0.001 * srate;
+
+freemem = 0;
+maxlen  = ceil(off_max + wlen_samp + fade_max) + 8;
+wetA.psh.psh_setbuf(freemem, maxlen);   freemem += maxlen;
+wetB.psh.psh_setbuf(freemem, maxlen);   freemem += maxlen;
+wetA.psh.psh_set(wlen_samp, fade_samp);
+wetB.psh.psh_set(wlen_samp, fade_samp);
+
+min_off = 3.0;
+max_off = maxlen - 4.0 - wlen_samp - fade_max;
+
+xt.xtalk_set(XTALK_DB, XTALK_HF);
+
+smAn.sm_set();    smInc.sm_set();
+smOA.sm_set();    smOB.sm_set();
+smWidth.sm_set(); smWet.sm_set();   smDry.sm_set();
+smLp.sm_set();    smLpOn.sm_set();
+
+seed_inited = 0;
+phbias_on  = 0;
+
+@slider
+analog01 = min(1.0, max(0.0, analog_pct / 100.0));
+
+chan_id <= 0 ? ( chan_id = chid_next(); sliderchange(chan_id); ) : chid_seen(chan_id);
+id.rng_seed(chan_id);
+
+tolp.tol_pair(id.rng(), id.rng(), TOL_TIME, analog01);
+tt_A = tolp.tolA;  tt_B = tolp.tolB;
+
+phOff_t = id.rng() * analog01;
+
+!seed_inited || chan_id != seeded_id ? (
+  drf.lfo_seed(id.rng());
+  seed_inited = 1;  seeded_id = chan_id;
+);
+
+r_up      = 2.0 ^ ( detune_cents / CENTS_DIV);
+r_dn      = 2.0 ^ (-detune_cents / CENTS_DIV);
+delta_nom = 0.5 * (r_up - r_dn);
+
+width_t = width_pct / 100.0;
+wet_t   = wet_db <= WET_OFF_DB ? 0.0 : db2lin(wet_db);
+dry_t   = dry_db <= DRY_OFF_DB ? 0.0 : db2lin(dry_db);
+lp_on_t = lpf_hz >= LPF_OFF_HZ ? 0.0 : 1.0;
+
+OFF_A = 1.0 - dly_spread_pct / 100.0;
+OFF_B = 1.0 + dly_spread_pct / 100.0;
+
+@block
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+anB = analog01;
+
+drf.lfo_set(DRIFT_HZ);
+drD     = drf.lfo_tick();
+delta_t = delta_nom * (1.0 + DRIFT_D * anB * drD);
+
+inc_t = delta_t / wlen_samp;
+
+ph_step = (2.0 ^ (PH_RATE_C / CENTS_DIV) - 1.0) / wlen_samp;
+
+D_samp = delay_ms * 0.001 * srate;
+offA_t = min(max_off, max(min_off, 3.0 + D_samp * OFF_A * tt_A));
+offB_t = min(max_off, max(min_off, 3.0 + D_samp * OFF_B * tt_B));
+
+hp_hz = min(nyq, hpf_hz);
+wetA.whp.svf_set(hp_hz, HPF_Q);
+wetB.whp.svf_set(hp_hz, HPF_Q);
+
+lp_hz = min(nyq, lpf_hz);
+
+@sample
+dry0 = spl0;  dry1 = spl1;
+
+anS = smAn.sm(analog01);
+
+mono = (dry0 + dry1) * DET_NORM;
+
+incS = smInc.sm(inc_t);
+phi += incS;
+phi >= 1.0 ? phi -= 1.0;
+
+phbias_on ? (
+  dph = phOff_t - phbias;
+  dph >  0.5 ? dph -= 1.0;
+  dph < -0.5 ? dph += 1.0;
+  abs(dph) <= ph_step ? ( phbias = phOff_t; )
+                      : ( phbias += (dph > 0.0 ? ph_step : (0.0 - ph_step)); );
+  phbias <  0.0 ? phbias += 1.0;
+  phbias >= 1.0 ? phbias -= 1.0;
+) : ( phbias = phOff_t; phbias_on = 1; );
+
+ph = phi + phbias;
+ph >= 1.0 ? ph -= 1.0;
+
+posA = ph;
+posB = 0.5 - ph;
+posB < 0.0 ? posB += 1.0;
+
+voA = wetA.psh.psh_tick(mono, smOA.sm(offA_t), posA, incS);
+voB = wetB.psh.psh_tick(mono, smOB.sm(offB_t), posB, incS);
+
+wetA.whp.svf_tick(voA);  voA = wetA.whp.hp;
+wetB.whp.svf_tick(voB);  voB = wetB.whp.hp;
+
+lp_s = smLp.sm(lp_hz);
+abs(lp_s - lp_c) > LP_DZ ? (
+  lp_c = lp_s;
+  wetA.wlp.bq_setMatchedLP(lp_c, LPF_Q);  wetB.wlp.bq_setMatchedLP(lp_c, LPF_Q);
+);
+lpS = smLpOn.sm(lp_on_t);
+lpS < LP_EPS ? lpS = 0.0;
+voA += (wetA.wlp.bq(voA) - voA) * lpS;
+voB += (wetB.wlp.bq(voB) - voB) * lpS;
+
+wid = smWidth.sm(width_t);
+wa  = 0.5 + 0.5 * wid;
+wb  = 0.5 - 0.5 * wid;
+
+wid > 1.0 ? (
+  wpow = sqrt(2.0 / (1.0 + wid * wid));
+  wa *= wpow;  wb *= wpow;
+);
+wxL = voA * wa + voB * wb;
+wxR = voA * wb + voB * wa;
+
+xt.xtalk_tick(wxL, wxR);
+wxL += (xt.outL - wxL) * anS;
+wxR += (xt.outR - wxR) * anS;
+
+wg = smWet.sm(wet_t);
+wg < WET_EPS ? wg = 0.0;
+
+dg = smDry.sm(dry_t);
+abs(dg - dry_t) < DRY_EPS ? dg = dry_t;
+spl0 = dry0 * dg + wxL * wg;
+spl1 = dry1 * dg + wxR * wg;
+
+@gfx 470 30
+
+axl = 10;  axw = 450;  axy = 8;
+gfx_r = 0.22; gfx_g = 0.23; gfx_b = 0.26;
+gfx_rect(axl, axy, axw, 14);
+
+gfx_r = 0.34; gfx_g = 0.30; gfx_b = 0.22;
+gfx_rect(axl, axy, 2, 14);
+wetA.psh.ghi > 0.0 ? ( gfx_r = 0.95; gfx_g = 0.80; gfx_b = 0.35; )
+                   : ( gfx_r = 0.85; gfx_g = 0.72; gfx_b = 0.35; );
+gfx_rect(axl + axw * posA, axy - 3, 2, 20);
+wetB.psh.ghi > 0.0 ? ( gfx_r = 0.55; gfx_g = 0.88; gfx_b = 0.95; )
+                   : ( gfx_r = 0.45; gfx_g = 0.72; gfx_b = 0.85; );
+gfx_rect(axl + axw * posB, axy - 3, 2, 20);

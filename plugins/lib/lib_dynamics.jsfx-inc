@@ -1,0 +1,169 @@
+// lib_dynamics.jsfx-inc -- part of TheoRCD JSFX, by Théo Delecour.
+// https://github.com/theodcr/theorcd-jsfx -- released under GPLv3.
+// NoIndex: true
+@init
+
+function comp_gain_db(level_db, thresh_db, ratio, knee_db) local(over, kh, gdb) (
+  over = level_db - thresh_db;
+  kh   = knee_db * 0.5;
+  (knee_db > 0 && over > -kh && over < kh) ? (
+    gdb = (1.0/ratio - 1.0) * (over + kh) * (over + kh) / (2.0 * knee_db);
+  ) : over >= kh ? (
+    gdb = (1.0/ratio - 1.0) * over;
+  ) : gdb = 0.0;
+  gdb;
+);
+
+function comp_gain_db_fb(level_db, thresh_db, ratio, knee_db) (
+  ratio * comp_gain_db(level_db, thresh_db, ratio, knee_db);
+);
+
+function comp_gain_diode(over, k, p) (
+  over <= 1.0 ? 1.0
+  : min(1.0, max(0.0001, 1.0 / (1.0 + k * (over - 1.0) ^ p)));
+);
+
+function exp_gain_db(level_db, thresh_db, ratio, knee_db, range_db) local(under, kh, gdb) (
+  under = thresh_db - level_db;
+  kh    = knee_db * 0.5;
+  (knee_db > 0 && under > -kh && under < kh) ? (
+    gdb = -(ratio - 1.0) * (under + kh) * (under + kh) / (2.0 * knee_db);
+  ) : under >= kh ? (
+    gdb = -(ratio - 1.0) * under;
+  ) : gdb = 0.0;
+  max(gdb, -range_db);
+);
+
+function cmpd_set(ratio, knee_db, catk_s, crel_s, eatk_s, erel_s, gclamp_db)
+  instance(crat, cknee, cca, ccr, cea, cer, cgcl) (
+  crat = ratio;  cknee = knee_db;  cgcl = gclamp_db;
+  cca = sec2coef(catk_s);  ccr = sec2coef(crel_s);
+  cea = sec2coef(eatk_s);  cer = sec2coef(erel_s);
+);
+
+function cmpd_in(x, rot_db, amt) instance(crat, cknee, cca, ccr) local(dtc) (
+  dtc = this.cd.env_ar(abs(x), cca, ccr);
+  db2lin(comp_gain_db(lin2db(dtc), rot_db, crat, cknee) * amt);
+);
+
+function cmpd_out(det, rot_db, amt) instance(crat, cknee, cea, cer, cgcl) local(dte, ged) (
+  dte = this.ed.env_ar(abs(det), cea, cer);
+  ged = -crat * comp_gain_db(lin2db(dte), rot_db, crat, cknee);
+  ged = min(cgcl, max(-cgcl, ged));
+  db2lin(ged * amt);
+);
+
+function grsm_reset() instance(env, slow, fast, v1, v2, sf, ss) (
+  env = 1.0; slow = 1.0; fast = 1.0; v1 = 1.0; v2 = 1.0;
+  sf = 0.0; ss = 0.0;
+);
+
+function grsm_set(atk_s, rel_fast_s, rel_slow_s) instance(atk_c, r1_c, r2_c) (
+  atk_c = sec2coef(atk_s);
+  r1_c  = sec2coef(rel_fast_s);
+  r2_c  = sec2coef(rel_slow_s);
+);
+
+function grsm_ar(target) instance(atk_c, r1_c, env) (
+  target < env ? env = target + atk_c * (env - target)
+               : env = target + r1_c * (env - target);
+  env += DENORM;
+  env;
+);
+
+function grsm_ssl_set(atk_s, rel_fast_s, rel_slow_s, chg_mult)
+  instance(atk_c, a2_c, r1_c, r2_c) (
+  atk_c = sec2coef(atk_s);
+  a2_c  = sec2coef(atk_s * chg_mult);
+  r1_c  = sec2coef(rel_fast_s);
+  r2_c  = sec2coef(rel_slow_s);
+);
+
+function grsm_ssl_db(target) instance(atk_c, a2_c, r1_c, r2_c, sf, ss) local(out) (
+  target < sf ? sf = target + atk_c * (sf - target)
+              : sf = target + r1_c * (sf - target);
+  target < ss ? ss = target + a2_c * (ss - target)
+              : ss = target + r2_c * (ss - target);
+  sf -= DENORM;  ss -= DENORM;
+  out = min(sf, ss);
+  out;
+);
+
+function grsm_opto_set(atk_s, rel_fast_s, rel_slow_s, mix_f, atk_slow_mult)
+  instance(atk_c, a2_c, r1_c, r2_c, optomix) (
+  atk_c   = sec2coef(atk_s);
+  a2_c    = sec2coef(atk_s * atk_slow_mult);
+  r1_c    = sec2coef(rel_fast_s);
+  r2_c    = sec2coef(rel_slow_s);
+  optomix = mix_f;
+);
+
+function grsm_opto(target) instance(atk_c, a2_c, r1_c, r2_c, optomix, fast, slow) local(out) (
+  target < fast ? fast = target + atk_c * (fast - target)
+                : fast = target + r1_c * (fast - target);
+  target < slow ? slow = target + a2_c * (slow - target)
+                : slow = target + r2_c * (slow - target);
+  out = optomix * fast + (1.0 - optomix) * slow + DENORM;
+  out;
+);
+
+function grsm_varimu_set(atk_s, rel_s, couple_s, capw)
+  instance(atk_c, r1_c, cpl_c, capwq) (
+  atk_c = sec2coef(atk_s);
+  r1_c  = sec2coef(rel_s);
+  cpl_c = sec2coef(couple_s);
+  capwq = capw;
+);
+
+function grsm_varimu(target) instance(atk_c, r1_c, cpl_c, capwq, v1, v2) local(veq) (
+  target < v1 ? v1 = target + atk_c * (v1 - target)
+              : v1 = target + r1_c * (v1 - target);
+  veq = capwq * v1 + (1.0 - capwq) * v2;
+  v1  = veq + cpl_c * (v1 - veq);
+  v2  = veq + cpl_c * (v2 - veq) + DENORM;
+  v1 += DENORM;
+  v1;
+);
+
+function grsm_va_set(atk_s, rel_s, gamma) instance(atk_c, va_tau0, va_g) (
+  atk_c   = sec2coef(atk_s);
+  va_tau0 = rel_s;
+  va_g    = gamma;
+);
+
+function grsm_va(target) instance(atk_c, va_tau0, va_g, env) local(red, tau, rc) (
+  target < env ? env = target + atk_c * (env - target)
+               : (
+    red = 1.0 - env;
+    tau = va_tau0 / (1.0 + va_g * red * red);
+    rc  = exp(-1.0 / (max(tau, 0.0001) * srate));
+    env = target + rc * (env - target);
+  );
+  env += DENORM;
+  env;
+);
+
+function slewrel_set(atk_s, slew_dbps) instance(atk_c, slew) (
+  atk_c = sec2coef(atk_s);
+  slew  = slew_dbps;
+);
+
+function slewrel_db(over) instance(atk_c, slew, run, maxover, rel_c) local(rt) (
+  over > maxover ? (
+    maxover = over;
+    rt = max(0.05, maxover / slew);
+    rel_c = exp(-1.0 / (rt * srate));
+  );
+  over > run ? run = over + atk_c * (run - over)
+             : run = over + rel_c * (run - over);
+  maxover = rel_c * maxover + DENORM;
+  run + DENORM;
+);
+
+function slewrel_db2(over) instance(atk_c, run2, rel_c) local(s1) (
+  s1 = this.slewrel_db(over);
+  s1 > run2 ? run2 = s1 + atk_c * (run2 - s1)
+            : run2 = s1 + rel_c * (run2 - s1);
+  run2 += DENORM;
+  run2;
+);

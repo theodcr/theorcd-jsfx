@@ -1,0 +1,290 @@
+desc:En Choeur
+Version: 0.1.0
+author: Théo Delecour
+tags: chorus ensemble modulation bbd
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/En Choeur.md
+about:
+  En Choeur -- BBD chorus and ensemble
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/En Choeur.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_sat.jsfx-inc
+import lib/lib_dynamics.jsfx-inc
+import lib/lib_alive.jsfx-inc
+
+slider1:mode=0<0,1,1{Chorus,Ensemble}>Mode
+slider2:rate_hz=0.5<0.05,8,0.01:log>Rate (Hz)
+slider3:depth_pct=50<0,100,1>Depth (%)
+slider4:thick_ms=15<4,30,0.1:log>Thickness (ms)
+
+slider11:hpf_hz=150<60,300,1:log>HPF (Hz)
+slider12:lpf_hz=8000<2000,18000,10:log>LPF (Hz)
+slider13:drive_pct=0<0,100,1>Drive (%)
+slider14:comp_pct=0<0,100,1>Compander (%)
+
+slider21:width_pct=100<0,200,1>Width (%)
+slider22:mix_pct=35<0,100,1>Mix (%)
+
+slider31:analog_pct=0<0,100,1>Analog (%)
+slider32:chan_id=0<0,128,1>Channel ID (0 = auto)
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+nyq = srate * 0.45;
+
+D_MIN_MS   = 4.0;
+D_MAX_MS   = 30.0;
+A_CAP_MS   = 6.0;
+A_FRAC     = 0.6;
+CENTS_K    = 10.8763;
+AMT_EPS    = 0.0005;
+
+DRIVE_MAX  = 2.0;
+
+DC_HZ      = 20.0;
+
+EN_C1 = -0.5;              EN_S1 =  0.86602540378444;
+EN_C2 = -0.5;              EN_S2 = -0.86602540378444;
+ENS_XF_HZ = 16.0;
+
+TOL_TIME   = 0.02;
+TOL_DEPTH  = 0.06;
+
+DRIFT_HZ    = 0.110;
+
+DRIFT_DEPTH = 0.07;
+
+DRIFT_LPF   = 0.01;
+
+SAG_T_NOM  = 0.010;
+SAG_SM_HZ  = 1.0;
+SAG_CENTS  = 5.0;
+SAG_DRV    = 0.5;
+
+XTALK_DB   = -55.0;
+XTALK_HF   = 4000.0;
+
+CMP_ROT_DB = -20.0;
+CMP_RATIO  = 2.0;
+CMP_KNEE   = 6.0;
+CMP_CATK_S = 0.001;  CMP_CREL_S = 0.080;
+CMP_EATK_S = 0.003;  CMP_EREL_S = 0.130;
+CMP_GCLAMP = 24.0;
+
+HISS_DB    = -93.0;
+
+HISS_CURVE = 0.30;
+
+lineL.nz.nz_set(HISS_DB);  lineR.nz.nz_set(HISS_DB);
+
+SAG_SLOPE  = SAG_CENTS / 1731.2;
+
+freemem = 0;
+maxlen  = ceil((D_MAX_MS + A_CAP_MS) * 1.12 * 0.001 * srate) + 8;
+lineL.dl.dl_setbuf(freemem, maxlen);   freemem += maxlen;
+lineR.dl.dl_setbuf(freemem, maxlen);   freemem += maxlen;
+max_read = maxlen - 3.0;
+min_read = 2.0;
+
+lineL.wdc.onepole_set(DC_HZ);  lineR.wdc.onepole_set(DC_HZ);
+
+lineL.cmp.cmpd_set(CMP_RATIO, CMP_KNEE, CMP_CATK_S, CMP_CREL_S, CMP_EATK_S, CMP_EREL_S,
+                   CMP_GCLAMP);
+lineR.cmp.cmpd_set(CMP_RATIO, CMP_KNEE, CMP_CATK_S, CMP_CREL_S, CMP_EATK_S, CMP_EREL_S,
+                   CMP_GCLAMP);
+
+progSag.sag_set(0.005, 0.200, 1.0, 5.0);
+
+xt.xtalk_set(XTALK_DB, XTALK_HF);
+
+smAn.sm_set();     smMix.sm_set();    smWidth.sm_set();
+smDrv.sm_set();    smDL.sm_set();     smDR.sm_set();     smCmp.sm_set();
+smAL.sm_set();     smAR.sm_set();
+smEns.sm_set(ENS_XF_HZ);
+smWlp.sm_set();
+LP_DZ = 0.000000001;
+
+sagSm.sm_set(SAG_SM_HZ);
+
+seed_inited = 0;
+
+function dz01(v) ( v < AMT_EPS ? 0.0 : (v > 1.0 - AMT_EPS ? 1.0 : v) );
+
+@slider
+analog01 = min(1.0, max(0.0, analog_pct / 100.0));
+
+chan_id <= 0 ? ( chan_id = chid_next(); sliderchange(chan_id); ) : chid_seen(chan_id);
+id.rng_seed(chan_id);
+
+tolp.tol_pair(id.rng(), id.rng(), TOL_TIME,  analog01);  tt_A = tolp.tolA;  tt_B = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_DEPTH, analog01);  td_A = tolp.tolA;  td_B = tolp.tolB;
+
+!seed_inited || chan_id != seeded_id ? (
+  vmod.lfoq_seed(id.rng());
+  drfD.lfo_seed(id.rng());
+  drfF.lfo_seed(id.rng());
+  lineL.nz.nz_seed(chan_id + 17);
+  lineR.nz.nz_seed(chan_id + 59);
+
+  seed_inited = 1;  seeded_id = chan_id;
+);
+
+ens_t   = mode == 1 ? 1.0 : 0.0;
+width_t = width_pct / 100.0;
+mix_t   = mix_pct / 100.0;
+drv_t   = drive_pct / 100.0;
+cmp_t   = comp_pct / 100.0;
+dep_t   = min(1.0, max(0.0, depth_pct / 100.0));
+
+@block
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+mono_in  = num_ch >= 2 ? 0.0 : 1.0;
+
+anB = analog01;
+
+drfD.lfo_set(DRIFT_HZ);              drD = drfD.lfo_tick();
+drfF.lfo_set(lfo_hz_b(DRIFT_HZ));    drF = drfF.lfo_tick();
+
+D_samp   = min(D_MAX_MS, max(D_MIN_MS, thick_ms)) * 0.001 * srate;
+dBaseL_t = min(max_read, max(min_read, D_samp * tt_A));
+dBaseR_t = min(max_read, max(min_read, D_samp * tt_B));
+
+A_cap  = A_CAP_MS * 0.001 * srate;
+ampL_t = dep_t * min(A_cap, A_FRAC * dBaseL_t) * td_A * (1.0 + DRIFT_DEPTH * anB * drD);
+ampR_t = dep_t * min(A_cap, A_FRAC * dBaseR_t) * td_B * (1.0 + DRIFT_DEPTH * anB * drD);
+
+sagT = min(SAG_T_NOM,
+           SAG_SLOPE / (max(0.0005, dBaseL_t / srate) * 2.0 * $pi * SAG_SM_HZ));
+
+vmod.lfoq_set(rate_hz);
+
+hp_hz = min(nyq, hpf_hz);
+lp_hz = min(nyq, lpf_hz * (1.0 + DRIFT_LPF * anB * drF));
+lineL.whp.onepole_set(hp_hz);        lineR.whp.onepole_set(hp_hz);
+
+A_nom_ms = dep_t * min(A_CAP_MS, A_FRAC * min(D_MAX_MS, max(D_MIN_MS, thick_ms)));
+cents_pk = CENTS_K * rate_hz * A_nom_ms;
+
+@sample
+
+dry0 = spl0;  dry1 = spl1;
+dev  = progSag.sag_tick01((abs(dry0) + abs(dry1)) * DET_NORM);
+
+devT = sagSm.sm(dev);
+
+anS  = dz01(smAn.sm(analog01));
+wEns = dz01(smEns.sm(ens_t));
+mx   = dz01(smMix.sm(mix_t));
+wid  = smWidth.sm(width_t);
+cmpAmt = dz01(smCmp.sm(cmp_t));
+drv  = smDrv.sm(drv_t);
+drv < AMT_EPS ? drv = 0.0;
+wetDrv = DRIVE_MAX * drv * (1.0 + SAG_DRV * anS * dev);
+
+inL = dry0;
+inR = dry1 + (dry0 - dry1) * mono_in;
+lineL.dl.dl_write(inL * lineL.cmp.cmpd_in(inL, CMP_ROT_DB, cmpAmt));
+lineR.dl.dl_write(inR * lineR.cmp.cmpd_in(inR, CMP_ROT_DB, cmpAmt));
+
+vmod.lfoq_tick();
+q_s = vmod.q90;
+q_c = vmod.q0;
+v1m = EN_C1 * q_s + EN_S1 * q_c;
+v2m = EN_C2 * q_s + EN_S2 * q_c;
+
+sagMul = 1.0 + sagT * anS * devT;
+tapL  = smDL.sm(dBaseL_t) * sagMul;
+tapR  = smDR.sm(dBaseR_t) * sagMul;
+ampLs = smAL.sm(ampL_t);
+ampRs = smAR.sm(ampR_t);
+
+wetL = lineL.dl.dl_read_c(min(max_read, max(min_read, tapL + ampLs * q_s)));
+wetR = lineR.dl.dl_read_c(min(max_read, max(min_read, tapR - ampRs * q_s)));
+
+gxL = lineL.cmp.cmpd_out(wetL, CMP_ROT_DB, cmpAmt);
+gxR = lineR.cmp.cmpd_out(wetR, CMP_ROT_DB, cmpAmt);
+
+wEns > 0.0 ? (
+  wetL += (lineL.dl.dl_read_c(min(max_read, max(min_read, tapL + ampLs * v1m)))
+         + lineL.dl.dl_read_c(min(max_read, max(min_read, tapL + ampLs * v2m)))) * wEns;
+  wetR += (lineR.dl.dl_read_c(min(max_read, max(min_read, tapR - ampRs * v1m)))
+         + lineR.dl.dl_read_c(min(max_read, max(min_read, tapR - ampRs * v2m)))) * wEns;
+);
+
+vnorm = 1.0 / sqrt(1.0 + 2.0 * wEns);
+wetL *= vnorm * gxL;  wetR *= vnorm * gxR;
+
+lp_s = smWlp.sm(lp_hz);
+abs(lp_s - lp_c) > LP_DZ ? (
+  lp_c = lp_s;
+  lineL.wlp1.bq_setMatchedLP1(lp_c);  lineR.wlp1.bq_setMatchedLP1(lp_c);
+  lineL.wlp2.bq_setMatchedLP1(lp_c);  lineR.wlp2.bq_setMatchedLP1(lp_c);
+);
+lineL.whp.onepole_tick(wetL);  wetL = lineL.whp.hp;
+lineR.whp.onepole_tick(wetR);  wetR = lineR.whp.hp;
+wetL = lineL.wlp2.bq(lineL.wlp1.bq(wetL));
+wetR = lineR.wlp2.bq(lineR.wlp1.bq(wetR));
+
+wetDrv > 0.0 ? (
+  stoL = sat_shape(wetL, wetDrv, 0.0);
+  lineL.wdc.onepole_tick(stoL - wetL);
+  wetL = wetL + lineL.wdc.hp;
+  stoR = sat_shape(wetR, wetDrv, 0.0);
+  lineR.wdc.onepole_tick(stoR - wetR);
+  wetR = wetR + lineR.wdc.hp;
+) : (
+  lineL.wdc.onepole_tick(0.0);
+  lineR.wdc.onepole_tick(0.0);
+);
+
+hiss = anS ^ HISS_CURVE;
+wetL += lineL.nz.nz_tick() * hiss;
+wetR += lineR.nz.nz_tick() * hiss;
+
+wa = 0.5 + 0.5 * wid;
+wb = 0.5 - 0.5 * wid;
+
+wid > 1.0 ? (
+  wpow = sqrt(2.0 / (1.0 + wid * wid));
+  wa *= wpow;  wb *= wpow;
+);
+wxL = wetL * wa + wetR * wb;
+wxR = wetL * wb + wetR * wa;
+
+xt.xtalk_tick(wxL, wxR);
+wxL += (xt.outL - wxL) * anS;
+wxR += (xt.outR - wxR) * anS;
+
+spl0 = dry0 * (1.0 - mx) + wxL * mx;
+spl1 = dry1 * (1.0 - mx) + wxR * mx;
+
+uiTapL = tapL + ampLs * q_s;
+uiTapR = tapR - ampRs * q_s;
+
+@gfx 460 26
+
+axl = 10;  axw = 440;  axy = 8;
+ms_full = (D_MAX_MS + A_CAP_MS) * 1.05;
+gfx_r = 0.22; gfx_g = 0.23; gfx_b = 0.26;
+gfx_rect(axl, axy, axw, 12);
+lo_ms = max(0.0, thick_ms - A_nom_ms);  hi_ms = thick_ms + A_nom_ms;
+gfx_r = 0.30; gfx_g = 0.40; gfx_b = 0.48;
+gfx_rect(axl + axw * lo_ms / ms_full, axy,
+         max(2.0, axw * (hi_ms - lo_ms) / ms_full), 12);
+gfx_r = 0.85; gfx_g = 0.72; gfx_b = 0.35;
+gfx_rect(axl + axw * (uiTapL * 1000.0 / srate) / ms_full, axy - 3, 2, 18);
+gfx_r = 0.45; gfx_g = 0.72; gfx_b = 0.85;
+gfx_rect(axl + axw * (uiTapR * 1000.0 / srate) / ms_full, axy - 3, 2, 18);

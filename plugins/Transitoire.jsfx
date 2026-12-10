@@ -1,0 +1,196 @@
+desc:Transitoire
+Version: 0.1.0
+author: Théo Delecour
+tags: transient shaper dynamics attack sustain
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Transitoire.md
+about:
+  Transitoire -- level-independent transient shaper
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Transitoire.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_sat.jsfx-inc
+import lib/lib_gfx.jsfx-inc
+
+slider1:attack_pct=0<-100,100,1>Attack (%)
+slider2:sustain_pct=0<-100,100,1>Sustain (%)
+slider3:sens_pct=50<0,100,1>Speed (%)
+
+slider11:focus_pct=0<-100,100,1>SC tilt (%)
+slider12:link=1<0,1,1{Off,On}>Stereo link
+
+slider21:out_db=0<-12,12,0.1>Output (dB)
+slider22:mix_pct=100<0,100,1>Mix (%)
+
+slider31:listen=0<0,2,1{Off,Attack only,Sustain only}>Listen
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+EPS          = 0.0001;
+FAST_ATK     = 0.0005;
+FAST_REL     = 0.060;
+SLOW_ATK     = 0.020;
+SLOW_REL     = 0.400;
+SENS_RANGE   = 3.0;
+FOCUS_HZ     = 1000.0;
+FOCUS_MAX_DB = 12.0;
+ATK_UP       = 3.0;
+ATK_DN       = 0.95;
+
+SUS_UP       = 3.0;
+SUS_DN       = 0.95;
+GAIN_SM_HZ   = 800.0;
+OUT_SM_HZ    = 20.0;
+LISTEN_SM_HZ = 60.0;
+
+HIST_COLS    = 480;
+HIST_WIN     = 3.0;
+HIST_FLOOR   = -60.0;
+GMTR_MAX     = 12.0;
+
+gmtr.mtrb_set(0.001, 0.3, 1.0);
+gmtr.mtrb_reset();
+freemem  = 0;
+histbuf  = freemem; freemem += HIST_COLS * 2;
+tsm.tsc_setbuf(histbuf, HIST_COLS, HIST_WIN);
+
+smGL.sm_set(GAIN_SM_HZ);  smGR.sm_set(GAIN_SM_HZ);
+smOut.sm_set(OUT_SM_HZ);
+smGateL.sm_set(LISTEN_SM_HZ); smGateR.sm_set(LISTEN_SM_HZ);
+sm_inited = 0;
+
+SAFE_CEIL = 1.0;
+SAFE_KNEE = 0.10;
+
+FADE_N   = max(1.0, floor(0.010 * srate));
+lastlink = -1; switch_arm = 0; fadectr = 0;
+
+function shape_gain(det) instance(cls) local(f, s, rel, att, sus) (
+  f   = this.fe.env_ar(det, fa_c, fr_c);
+  s   = this.se.env_ar(f,   sa_c, sr_c);
+  rel = (f - s) / (s + EPS);
+  att = max(rel, 0.0);  att = att / (att + 1.0);
+  sus = max(-rel, 0.0);
+  cls = att - sus;
+  (1.0 + atk_amt * att) * (1.0 + sus_amt * sus);
+);
+
+@slider
+
+atk_amt = attack_pct  >= 0 ? attack_pct  / 100.0 * ATK_UP : attack_pct  / 100.0 * ATK_DN;
+sus_amt = sustain_pct >= 0 ? sustain_pct / 100.0 * SUS_UP : sustain_pct / 100.0 * SUS_DN;
+mix01     = mix_pct / 100.0;
+out_lin_t = db2lin(out_db);
+
+!sm_inited ? (
+  smGL.sm_reset(1.0); smGR.sm_reset(1.0);
+  smGateL.sm_reset(1.0); smGateR.sm_reset(1.0);
+  lastlink = link;
+  sm_inited = 1;
+);
+
+(link != lastlink) ? ( switch_arm = 1; lastlink = link; );
+
+@block
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+sens_mult = SENS_RANGE ^ ((50.0 - sens_pct) / 50.0);
+fa_c = sec2coef(FAST_ATK * sens_mult);
+fr_c = sec2coef(FAST_REL * sens_mult);
+sa_c = sec2coef(SLOW_ATK * sens_mult);
+sr_c = sec2coef(SLOW_REL * sens_mult);
+
+gdb = focus_pct / 100.0 * FOCUS_MAX_DB;
+detM.focus.tilt_set(FOCUS_HZ, gdb);
+detL.focus.tilt_set(FOCUS_HZ, gdb);
+detR.focus.tilt_set(FOCUS_HZ, gdb);
+
+@sample
+
+mono = (spl0 + spl1) * DET_NORM;
+dtM  = abs(detM.focus.tilt_tick(mono));
+dtL  = abs(detL.focus.tilt_tick(spl0));
+dtR  = abs(detR.focus.tilt_tick(spl1));
+gMt  = detM.shape_gain(dtM);
+gLu  = detL.shape_gain(dtL);
+gRu  = detR.shape_gain(dtR);
+link ? ( gLt = gMt; gRt = gMt; ) : ( gLt = gLu; gRt = gRu; );
+
+og   = smOut.sm(out_lin_t);
+
+switch_arm ? (
+  gfrzL = gAppL; gfrzR = gAppR;
+  fadectr = FADE_N;
+  switch_arm = 0;
+);
+gAppL = smGL.sm(gLt);
+gAppR = smGR.sm(gRt);
+fadectr > 0 ? (
+  xf = 1.0 - fadectr / FADE_N;
+  gAppL = gfrzL + xf * (gAppL - gfrzL);
+  gAppR = gfrzR + xf * (gAppR - gfrzR);
+  fadectr -= 1;
+);
+
+wetL = knee_clip(spl0 * gAppL * og, SAFE_CEIL, SAFE_KNEE);
+wetR = knee_clip(spl1 * gAppR * og, SAFE_CEIL, SAFE_KNEE);
+
+hist_mag = max(abs(spl0), abs(spl1));
+hist_cls = link ? detM.cls : (detL.cls + detR.cls) * 0.5;
+tsm.tsc_tick(hist_mag, hist_cls);
+
+gsel = abs(gAppL - 1.0) > abs(gAppR - 1.0) ? gAppL : gAppR;
+gmtr.mtrb_tick(lin2db(gsel));
+
+spl0 = spl0 * (1.0 - mix01) + wetL * mix01;
+spl1 = spl1 * (1.0 - mix01) + wetR * mix01;
+
+listen != 0 ? (
+  clsL = link ? detM.cls : detL.cls;
+  clsR = link ? detM.cls : detR.cls;
+  gateTgtL = (listen == 1 ? clsL > 0.0 : clsL < 0.0) ? 1.0 : 0.0;
+  gateTgtR = (listen == 1 ? clsR > 0.0 : clsR < 0.0) ? 1.0 : 0.0;
+) : (
+  gateTgtL = gateTgtR = 1.0;
+);
+spl0 *= smGateL.sm(gateTgtL);
+spl1 *= smGateR.sm(gateTgtR);
+
+@gfx 520 330
+gfx_setfont(1, "Arial", 16);
+pad = 12;
+gfx_r = gfx_g = gfx_b = 0.72; gfx_a = 1.0;
+gfx_x = pad; gfx_y = pad;
+gfx_drawstr("Transient");
+
+gfx_x = pad; gfx_y = pad + 22;
+gfx_r = 0.95; gfx_g = 0.60; gfx_b = 0.20; gfx_drawstr("attack");
+gfx_r = gfx_g = gfx_b = 0.55; gfx_drawstr("  /  ");
+gfx_r = 0.42; gfx_g = 0.42; gfx_b = 0.47; gfx_drawstr("steady");
+gfx_r = gfx_g = gfx_b = 0.55; gfx_drawstr("  /  ");
+gfx_r = 0.30; gfx_g = 0.62; gfx_b = 0.90; gfx_drawstr("sustain");
+
+gmx = pad; gmy = pad + 48; gmw = gfx_w - 2*pad; gmh = 22;
+
+gfxm_cbar(gmx, gmy, gmw, gmh, gmtr.disp / GMTR_MAX,
+          gmtr.pkp / GMTR_MAX, gmtr.pkn / GMTR_MAX, 0.78, 0.80, 0.84);
+gfx_r = gfx_g = gfx_b = 0.50;
+gfx_y = gmy + gmh + 4;
+gfx_x = gmx;                gfx_drawstr("-12");
+gfx_x = gmx + gmw*0.5 - 4;  gfx_drawstr("0");
+gfx_x = gmx + gmw - 26;     gfx_drawstr("+12");
+
+hx = pad; hy = pad + 100; hw = gfx_w - 2*pad; hh = max(24, gfx_h - hy - pad);
+tsm.tsc_draw(hx, hy, hw, hh, HIST_FLOOR, 0.95, 0.60, 0.20, 0.30, 0.62, 0.90);

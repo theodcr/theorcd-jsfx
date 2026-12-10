@@ -1,0 +1,486 @@
+desc:Le Mètre
+Version: 0.1.0
+author: Théo Delecour
+tags: meter loudness lufs spectrum analyzer utility
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Le Mètre.md
+about:
+  Le Mètre -- loudness, dynamics, spectrum and stereo meter
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Le Mètre.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_gfx.jsfx-inc
+import lib/lib_spectrum.jsfx-inc
+
+slider1:vu_ref_db=-18<-24,-6,0.5>VU 0 dB (dBFS)
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+freemem = 0;
+ext_noinit   = 1;
+ext_nodenorm = 1;
+
+KS_F0 = 1681.974450955533;
+KS_G  = 3.999843853973347;
+KS_Q  = 0.7071752369554196;
+KS_VB = 0.4996667741545416;
+KH_F0 = 38.13547087602444;
+KH_Q  = 0.5003270373238773;
+
+LUFS_OFS = -0.691;
+NSUB     = 30;
+NMOM     = 4;
+ABS_GATE = -70.0;
+REL_I    = -10.0;
+REL_LRA  = -20.0;
+HBINS    = 750;
+HRES     = 10.0;
+NONE_DB  = -150.0;
+
+CORR_S   = 0.3;
+LVL_FLOOR = db2lin(-60.0) * db2lin(-60.0);
+LOWX_HZ  = 150.0;
+BUTTER_Q = sqrt(0.5);
+BAL_FS_DB = 6.0;
+
+HCOLS   = 600;
+HFLOOR  = -48.0;
+HB_LO_HZ = 200.0;
+HB_HI_HZ = 2000.0;
+
+SPA_FFT   = 16384;
+SPA_COLS  = 1024;
+SPA_FLOOR = -90.0;
+SPA_CEIL  = 0.0;
+SPA_TILT  = 4.5;
+SPA_PIVOT = 1000.0;
+SPA_FAST  = 0.35;
+SPA_SLOW  = 10.0;
+SPA_OCT   = 1.0 / 3.0;
+UI_FMIN   = 20.0;
+UI_FMAX   = 20000.0;
+
+TPC = freemem; freemem += 48;
+TPC[0]  =  0.0017089843750; TPC[1]  =  0.0109863281250; TPC[2]  = -0.0196533203125;
+TPC[3]  =  0.0332031250000; TPC[4]  = -0.0594482421875; TPC[5]  =  0.1373291015625;
+TPC[6]  =  0.9721679687500; TPC[7]  = -0.1022949218750; TPC[8]  =  0.0476074218750;
+TPC[9]  = -0.0266113281250; TPC[10] =  0.0148925781250; TPC[11] = -0.0083007812500;
+TPC[12] = -0.0291748046875; TPC[13] =  0.0292968750000; TPC[14] = -0.0517578125000;
+TPC[15] =  0.0891113281250; TPC[16] = -0.1665039062500; TPC[17] =  0.4650878906250;
+TPC[18] =  0.7797851562500; TPC[19] = -0.2003173828125; TPC[20] =  0.1015625000000;
+TPC[21] = -0.0582275390625; TPC[22] =  0.0330810546875; TPC[23] = -0.0189208984375;
+tpi = 0;
+loop(24, TPC[24 + tpi] = TPC[23 - tpi]; tpi += 1);
+
+SPA_SZ = 2 * SPA_FFT + SPA_FFT / 2 + 1 + SPA_COLS;
+function spa_place() local(b) (
+  b = freemem;
+  floor(b / 65536) != floor((b + SPA_FFT - 1) / 65536) ? b = ceil(b / 65536) * 65536;
+  freemem = b + SPA_SZ;
+  b;
+);
+freemem = 65536;
+spm.spa_setbuf(spa_place(), SPA_FFT, SPA_COLS);
+sps.spa_setbuf(spa_place(), SPA_FFT, SPA_COLS);
+ssd.spa_setbuf(spa_place(), SPA_FFT, SPA_COLS);
+spm.spa_set(SPA_FLOOR, SPA_CEIL, SPA_TILT, SPA_PIVOT, SPA_FAST);
+sps.spa_set(SPA_FLOOR, SPA_CEIL, SPA_TILT, SPA_PIVOT, SPA_SLOW);
+ssd.spa_set(SPA_FLOOR, SPA_CEIL, SPA_TILT, SPA_PIVOT, SPA_SLOW);
+sps.spa_avg(SPA_SLOW);  ssd.spa_avg(SPA_SLOW);
+sps.spa_lineonly(1);  ssd.spa_lineonly(1);
+spm.spa_smooth(SPA_OCT);  sps.spa_smooth(SPA_OCT);  ssd.spa_smooth(SPA_OCT);
+
+subL  = freemem; freemem += NSUB;
+subR  = freemem; freemem += NSUB;
+subTP = freemem; freemem += NSUB;
+hIc   = freemem; freemem += HBINS;
+hIe   = freemem; freemem += HBINS;
+hLc   = freemem; freemem += HBINS;
+hist  = freemem; freemem += 4 * HCOLS;
+tpbL  = freemem; freemem += 24;
+tpbR  = freemem; freemem += 24;
+
+function bq_setKShelf() instance(b0, b1, b2, a1, a2) local(kk, vh, vb, a0i) (
+  kk  = tan($pi * min(KS_F0, srate * 0.45) / srate);
+  vh  = db2lin(KS_G);
+  vb  = vh ^ KS_VB;
+  a0i = 1.0 / (1.0 + kk / KS_Q + kk * kk);
+  b0  = (vh + vb * kk / KS_Q + kk * kk) * a0i;
+  b1  = 2.0 * (kk * kk - vh) * a0i;
+  b2  = (vh - vb * kk / KS_Q + kk * kk) * a0i;
+  a1  = 2.0 * (kk * kk - 1.0) * a0i;
+  a2  = (1.0 - kk / KS_Q + kk * kk) * a0i;
+);
+function bq_setKHP() instance(b0, b1, b2, a1, a2) local(kk, a0i) (
+  kk  = tan($pi * min(KH_F0, srate * 0.45) / srate);
+  a0i = 1.0 / (1.0 + kk / KH_Q + kk * kk);
+  b0  = 1.0;  b1 = -2.0;  b2 = 1.0;
+  a1  = 2.0 * (kk * kk - 1.0) * a0i;
+  a2  = (1.0 - kk / KH_Q + kk * kk) * a0i;
+);
+
+function tp_setbuf(base) instance(hb, wp) ( hb = base; wp = 0; memset(hb, 0.0, 24); );
+function tp_tick(x) instance(hb, wp) local(ph, k, acc, q, cf, pk) (
+  hb[wp] = x;  hb[wp + 12] = x;
+  q  = hb + wp + 12;
+  pk = 0.0;
+  ph = 0;
+  loop(4,
+    cf  = TPC + 12 * ph;
+    acc = 0.0;
+    k   = 0;
+    loop(12, acc += cf[k] * q[-k]; k += 1);
+    abs(acc) > pk ? pk = abs(acc);
+    ph += 1;
+  );
+  wp += 1; wp >= 12 ? wp = 0;
+  pk;
+);
+
+function sub_mean(rb, n) local(i, j, s) (
+  s = 0.0; i = 0;
+  loop(n, j = sw - 1 - i; j < 0 ? j += NSUB; s += rb[j]; i += 1);
+  s / n;
+);
+
+function ms2lufs(ms) ( ms > 0.0 ? LUFS_OFS + 10.0 * log10(ms) : NONE_DB );
+function lufs2bin(l) ( min(max(floor((l - ABS_GATE) * HRES), 0), HBINS - 1) );
+
+function int_update() local(gate, bs, b, c, e) (
+  totc > 0 ? (
+    gate = ms2lufs(tote / totc) + REL_I;
+    bs = max(ceil((gate - ABS_GATE) * HRES - 0.5), 0);
+    c = 0; e = 0.0; b = bs;
+    loop(HBINS - bs, c += hIc[b]; e += hIe[b]; b += 1);
+    int_lufs = c > 0 ? ms2lufs(e / c) : NONE_DB;
+  );
+);
+
+function lra_update() local(gate, bs, b, n, r10, r95, cum, l10, l95) (
+  ltc > 0 ? (
+    gate = ms2lufs(lte / ltc) + REL_LRA;
+    bs = max(ceil((gate - ABS_GATE) * HRES - 0.5), 0);
+    n = 0; b = bs;
+    loop(HBINS - bs, n += hLc[b]; b += 1);
+    n > 0 ? (
+      r10 = floor((n - 1) * 0.10 + 0.5);
+      r95 = floor((n - 1) * 0.95 + 0.5);
+      cum = 0; b = bs; l10 = -1; l95 = -1;
+      while(
+        cum += hLc[b];
+        l10 < 0 && cum > r10 ? l10 = b;
+        l95 < 0 && cum > r95 ? l95 = b;
+        b += 1;
+        l95 < 0 && b < HBINS;
+      );
+      lra_lu = (l95 - l10) / HRES;
+    );
+  );
+);
+
+function meter_reset() (
+  memset(hIc, 0, HBINS); memset(hIe, 0, HBINS); memset(hLc, 0, HBINS);
+  totc = tote = ltc = lte = 0;
+  nsince   = 0;
+  int_lufs = NONE_DB;
+  lra_lu   = 0.0;
+  tpmax    = 0.0;
+  cmin     = 1.0;
+  clmin    = 1.0;
+);
+
+function sub_commit() local(e, i) (
+  subL[sw] = accL / sub_n;
+  subR[sw] = accR / sub_n;
+  subTP[sw] = tpsub;
+  sw += 1; sw >= NSUB ? sw = 0;
+  accL = accR = 0.0; tpsub = 0.0;
+  nsince += 1;
+
+  msL = sub_mean(subL, NMOM);  msR = st ? sub_mean(subR, NMOM) : 0.0;
+  mom_lufs = ms2lufs(msL + msR);
+  e = sub_mean(subL, NSUB) + (st ? sub_mean(subR, NSUB) : 0.0);
+  st_lufs = ms2lufs(e);
+
+  nsince >= NMOM && mom_lufs > ABS_GATE ? (
+    hIc[lufs2bin(mom_lufs)] += 1;  hIe[lufs2bin(mom_lufs)] += msL + msR;
+    totc += 1;  tote += msL + msR;
+    int_update();
+  );
+  nsince >= NSUB && st_lufs > ABS_GATE ? (
+    hLc[lufs2bin(st_lufs)] += 1;
+    ltc += 1;  lte += e;
+    lra_update();
+  );
+
+  tp3 = 0.0; i = 0;
+  loop(NSUB, subTP[i] > tp3 ? tp3 = subTP[i]; i += 1);
+  tp_dbtp = lin2db(tpmax);
+  psr_db  = st_lufs > NONE_DB && tp3 > 0.0 ? lin2db(tp3) - st_lufs : NONE_DB;
+  plr_db  = int_lufs > NONE_DB && tpmax > 0.0 ? tp_dbtp - int_lufs : NONE_DB;
+);
+
+function ui_num(v) ( v <= NONE_DB ? gfx_drawstr("--") : gfx_drawnumber(v, 1); );
+
+function ui_cell(x, y, v) ( gfx_setfont(3); gfx_x = x; gfx_y = y; ui_num(v); );
+
+function ui_bandcol(alo, ami, ahi) local(tot, mx) (
+  tot = max(alo + ami + ahi, DENORM);
+  gfx_r = (alo * 0.98 + ami * 0.30 + ahi * 0.30) / tot;
+  gfx_g = (alo * 0.55 + ami * 0.85 + ahi * 0.55) / tot;
+  gfx_b = (alo * 0.20 + ami * 0.35 + ahi * 1.00) / tot;
+  mx = max(gfx_r, max(gfx_g, gfx_b));
+  gfx_r /= mx;  gfx_g /= mx;  gfx_b /= mx;
+);
+
+function ui_hy(db) ( ui_hpy + ui_hph * min(max(db, HFLOOR), 0.0) / HFLOOR );
+
+l.ks.bq_setKShelf();  l.kh.bq_setKHP();
+r.ks.bq_setKShelf();  r.kh.bq_setKHP();
+l.tp.tp_setbuf(tpbL); r.tp.tp_setbuf(tpbR);
+vu.vu_init();
+l.lo.svf_set(LOWX_HZ, BUTTER_Q);  r.lo.svf_set(LOWX_HZ, BUTTER_Q);
+hsplit.lo.svf_set(HB_LO_HZ, BUTTER_Q);  hsplit.hi.svf_set(HB_HI_HZ, BUTTER_Q);
+hsplit.mid.svf_set(HB_HI_HZ, BUTTER_Q);
+
+memset(subL, 0, NSUB); memset(subR, 0, NSUB); memset(subTP, 0, NSUB);
+memset(hist, 0, 4 * HCOLS);
+eLo = eMi = eHi = 0.0;
+hw = 0;  sw = 0;  sub_cnt = 0;  col_cnt = 0;
+accL = accR = tpsub = colpk = 0.0;
+cLR = cLL = cRR = lLR = lLL = lRR = 0.0;
+corr = lcorr = 0.0;  corr_on = lcorr_on = 0;
+bal_db = 0.0;  bal_on = 0;
+mom_lufs = st_lufs = NONE_DB;  tp_dbtp = psr_db = plr_db = NONE_DB;
+meter_reset();
+last_play = 0;
+reset_req = 0;
+play_gen = 0;
+spa_fill = 0;
+
+@slider
+vu.vu_ref(vu_ref_db);
+
+@block
+st      = num_ch >= 2;
+DET_NORM = st ? 0.5 : 1.0;
+sub_n   = floor(srate * 0.1 + 0.5);
+col_n   = floor(srate * 0.01 + 0.5);
+kcorr   = 1.0 - exp(-1.0 / (CORR_S * srate));
+
+play_now = play_state & 1;
+play_now && !last_play ? ( reset_req = 1;  play_gen += 1;  spa_fill = 0; );
+last_play = play_now;
+reset_req ? ( meter_reset(); reset_req = 0; );
+
+@sample
+inL = spl0;
+inR = st ? spl1 : 0.0;
+
+kL = l.kh.bq(l.ks.bq(inL));
+accL += kL * kL;
+st ? ( kR = r.kh.bq(r.ks.bq(inR)); accR += kR * kR; );
+
+tpk = l.tp.tp_tick(inL);
+st ? tpk = max(tpk, r.tp.tp_tick(inR));
+tpk > tpsub ? tpsub = tpk;
+tpk > tpmax ? tpmax = tpk;
+
+sub_cnt += 1;
+sub_cnt >= sub_n ? ( sub_commit(); sub_cnt = 0; );
+
+vu.vu_tick(DET_NORM * (abs(inL) + abs(inR)));
+
+cLR += (inL * inR - cLR) * kcorr;
+cLL += (inL * inL - cLL) * kcorr + DENORM;
+cRR += (inR * inR - cRR) * kcorr + DENORM;
+l.lo.svf_tick(inL);  r.lo.svf_tick(inR);
+lLR += (l.lo.lp * r.lo.lp - lLR) * kcorr;
+lLL += (l.lo.lp * l.lo.lp - lLL) * kcorr + DENORM;
+lRR += (r.lo.lp * r.lo.lp - lRR) * kcorr + DENORM;
+
+spm.spa_tick(DET_NORM * (inL + inR));
+spa_fill < SPA_FFT ? spa_fill += 1;
+sps.spa_tick(DET_NORM * (inL + inR));
+ssd.spa_tick(st ? (inL - inR) * 0.5 : 0.0);
+
+colpk = max(colpk, max(abs(inL), abs(inR)));
+hmid = DET_NORM * (inL + inR);
+hsplit.lo.svf_tick(hmid);  hsplit.hi.svf_tick(hmid);
+hsplit.mid.svf_tick(hsplit.lo.hp);
+eLo += hsplit.lo.lp * hsplit.lo.lp;
+eMi += hsplit.mid.lp * hsplit.mid.lp;
+eHi += hsplit.hi.hp * hsplit.hi.hp;
+col_cnt += 1;
+col_cnt >= col_n ? (
+  hist[4 * hw]     = colpk;
+  hist[4 * hw + 1] = eLo;
+  hist[4 * hw + 2] = eMi;
+  hist[4 * hw + 3] = eHi;
+  eLo = eMi = eHi = 0.0;
+  hw += 1; hw >= HCOLS ? hw = 0;
+  colpk = 0.0;  col_cnt = 0;
+
+  corr_on = st && cLL > LVL_FLOOR && cRR > LVL_FLOOR;
+  corr = corr_on ? cLR / sqrt(cLL * cRR) : 0.0;
+  corr_on && corr < cmin ? cmin = corr;
+  lcorr_on = st && lLL > LVL_FLOOR && lRR > LVL_FLOOR;
+  lcorr = lcorr_on ? lLR / sqrt(lLL * lRR) : 0.0;
+  lcorr_on && lcorr < clmin ? clmin = lcorr;
+  bal_on = st && msL > LVL_FLOOR && msR > LVL_FLOOR;
+  bal_db = bal_on ? 10.0 * log10(msL / msR) : 0.0;
+);
+
+@gfx 900 540
+
+gfx_setfont(1, "Arial", 16);
+gfx_setfont(2, "Arial", 12);
+gfx_setfont(3, "Arial", 24, 'b');
+
+ui_pad = 10;
+ui_tth = 22;
+ui_rw  = min(max(floor(gfx_w * 0.28), 220), 330);
+ui_sh  = 46;
+ui_lw  = gfx_w - 3 * ui_pad - ui_rw;
+ui_y0  = ui_pad + ui_tth;
+ui_top = floor((gfx_h - ui_y0 - ui_sh - 3 * ui_pad) * 0.38);
+ui_mid = gfx_h - ui_y0 - ui_sh - 3 * ui_pad - ui_top;
+
+(ui_lw >= 64 && ui_top >= 32 && ui_mid >= 32) ? (
+
+  gfx_setfont(1);
+  gfx_x = ui_pad; gfx_y = ui_pad;
+  gfx_r = gfx_g = gfx_b = 0.72; gfx_a = 1.0;
+  gfx_drawstr("Meter");
+  num_ch > 2 ? ( gfx_drawstr("   first 2 of "); gfx_drawnumber(num_ch, 0); gfx_drawstr(" ch"); );
+  num_ch < 2 ? gfx_drawstr("   mono");
+  gfx_setfont(2);
+  gfx_x = ui_pad + ui_lw - 330; gfx_y = ui_pad + 3;
+  gfx_r = 0.38; gfx_g = 0.72; gfx_b = 0.95; gfx_drawstr("mid");
+  gfx_r = gfx_g = gfx_b = 0.5; gfx_drawstr(" / ");
+  gfx_r = 0.95; gfx_g = 0.62; gfx_b = 0.25; gfx_drawstr("mid slow");
+  gfx_r = gfx_g = gfx_b = 0.5; gfx_drawstr(" / ");
+  gfx_r = 0.75; gfx_g = 0.50; gfx_b = 0.95; gfx_drawstr("side slow");
+
+  ui_hpx = ui_pad;  ui_hpy = ui_y0;  ui_hpw = ui_lw;  ui_hph = ui_top;
+  gfx_r = 0.10; gfx_g = 0.10; gfx_b = 0.12; gfx_a = 1.0;
+  gfx_rect(ui_hpx, ui_hpy, ui_hpw, ui_hph);
+  gfx_setfont(2);
+  ui_k = 0;
+  while(
+    ui_idx = hw + ui_k; ui_idx >= HCOLS ? ui_idx -= HCOLS;
+    ui_x0 = ui_hpx + floor(ui_k * ui_hpw / HCOLS);
+    ui_x1 = ui_hpx + floor((ui_k + 1) * ui_hpw / HCOLS);
+    ui_pk = hist[4 * ui_idx];
+    ui_pk > 0.0 ? (
+      ui_y = ui_hy(lin2db(ui_pk));
+      ui_bandcol(sqrt(hist[4 * ui_idx + 1]), sqrt(hist[4 * ui_idx + 2]),
+                 sqrt(hist[4 * ui_idx + 3]));
+      gfx_a = 0.9;
+      gfx_rect(ui_x0, ui_y, max(ui_x1 - ui_x0, 1), ui_hpy + ui_hph - ui_y);
+    );
+    ui_k += 1; ui_k < HCOLS;
+  );
+  ui_g = -6.0;
+  loop(7,
+    ui_gy = ui_hy(ui_g);
+    gfx_r = 0.24; gfx_g = 0.24; gfx_b = 0.28; gfx_a = 0.7;
+    gfx_line(ui_hpx, ui_gy, ui_hpx + ui_hpw, ui_gy, 0);
+    gfx_r = gfx_g = gfx_b = 0.60; gfx_a = 1.0;
+    gfx_x = ui_hpx + 3; gfx_y = ui_gy - 13;
+    gfx_drawnumber(ui_g, 0);
+    ui_g -= 6.0;
+  );
+  gfx_measurestr("< 200 Hz   200 Hz - 2 kHz   > 2 kHz", ui_tw, ui_th);
+  gfx_x = ui_hpx + ui_hpw - ui_tw - 6;  gfx_y = ui_hpy + 4;  gfx_a = 1.0;
+  ui_bandcol(1, 0, 0); gfx_drawstr("< 200 Hz   ");
+  ui_bandcol(0, 1, 0); gfx_drawstr("200 Hz - 2 kHz   ");
+  ui_bandcol(0, 0, 1); gfx_drawstr("> 2 kHz");
+
+  ui_vx = ui_pad * 2 + ui_lw;  ui_vy = ui_y0;  ui_vw = ui_rw;  ui_vh = ui_top;
+  vu.vu_draw(ui_vx, ui_vy, ui_vw, ui_vh, 2, 2, "VU");
+
+  ui_spx = ui_pad;  ui_spy = ui_y0 + ui_top + ui_pad;  ui_spw = ui_lw;  ui_sph = ui_mid;
+  gfx_r = 0.09; gfx_g = 0.09; gfx_b = 0.11; gfx_a = 1.0;
+  gfx_rect(ui_spx, ui_spy, ui_spw, ui_sph);
+  spm.spa_grid(ui_spx, ui_spy, ui_spw, ui_sph, UI_FMIN, UI_FMAX, 2);
+
+  ui_gen !== play_gen || ((mouse_cap & 1) && !ui_down && mouse_x >= ui_spx
+    && mouse_x < ui_spx + ui_spw && mouse_y >= ui_spy && mouse_y < ui_spy + ui_sph) ? (
+    spm.spa_reset();  sps.spa_reset();  ssd.spa_reset();
+    ui_gen = play_gen;
+  );
+  spa_fill >= SPA_FFT ? (
+    ssd.spa_draw(ui_spx, ui_spy, ui_spw, ui_sph, UI_FMIN, UI_FMAX, 0.75, 0.50, 0.95);
+    spm.spa_draw(ui_spx, ui_spy, ui_spw, ui_sph, UI_FMIN, UI_FMAX, 0.38, 0.72, 0.95);
+    sps.spa_draw(ui_spx, ui_spy, ui_spw, ui_sph, UI_FMIN, UI_FMAX, 0.95, 0.62, 0.25);
+  );
+
+  ui_rx = ui_vx;  ui_ry = ui_spy;  ui_rh = ui_mid;
+  gfx_r = 0.10; gfx_g = 0.10; gfx_b = 0.12; gfx_a = 1.0;
+  gfx_rect(ui_rx, ui_ry, ui_rw, ui_rh);
+  ui_cw = ui_rw / 3;
+  ui_rowh = min(ui_rh / 3, 64);
+  gfx_setfont(2);
+  gfx_r = gfx_g = gfx_b = 0.5;
+  gfx_x = ui_rx + 8;             gfx_y = ui_ry + 6;  gfx_drawstr("M");
+  gfx_x = ui_rx + 8 + ui_cw;     gfx_y = ui_ry + 6;  gfx_drawstr("S");
+  gfx_x = ui_rx + 8 + 2 * ui_cw; gfx_y = ui_ry + 6;  gfx_drawstr("I");
+  gfx_x = ui_rx + 8;             gfx_y = ui_ry + 6 + ui_rowh;  gfx_drawstr("LRA");
+  gfx_x = ui_rx + 8 + ui_cw;     gfx_y = ui_ry + 6 + ui_rowh;  gfx_drawstr("PLR");
+  gfx_x = ui_rx + 8 + 2 * ui_cw; gfx_y = ui_ry + 6 + ui_rowh;  gfx_drawstr("PSR");
+  gfx_x = ui_rx + 8;             gfx_y = ui_ry + 6 + 2 * ui_rowh;  gfx_drawstr("TP max (dBTP)");
+  gfx_r = gfx_g = gfx_b = 0.85; gfx_a = 1.0;
+  ui_cell(ui_rx + 8, ui_ry + 20, mom_lufs);
+  ui_cell(ui_rx + 8 + ui_cw, ui_ry + 20, st_lufs);
+  ui_cell(ui_rx + 8 + 2 * ui_cw, ui_ry + 20, int_lufs);
+  ui_cell(ui_rx + 8, ui_ry + 20 + ui_rowh, ltc > 0 ? lra_lu : NONE_DB);
+  ui_cell(ui_rx + 8 + ui_cw, ui_ry + 20 + ui_rowh, plr_db);
+  ui_cell(ui_rx + 8 + 2 * ui_cw, ui_ry + 20 + ui_rowh, psr_db);
+  tp_dbtp > 0.0 ? ( gfx_r = 0.95; gfx_g = 0.30; gfx_b = 0.25; ) : ( gfx_r = gfx_g = gfx_b = 0.85; );
+  ui_cell(ui_rx + 8, ui_ry + 20 + 2 * ui_rowh, tpmax > 0.0 ? tp_dbtp : NONE_DB);
+
+  (mouse_cap & 1) && !ui_down && mouse_x >= ui_rx && mouse_x < ui_rx + ui_rw
+    && mouse_y >= ui_ry && mouse_y < ui_ry + ui_rh ? reset_req = 1;
+  ui_down = mouse_cap & 1;
+
+  ui_by = ui_spy + ui_mid + ui_pad;
+  ui_bw = (gfx_w - 2 * ui_pad) / 3;
+  ui_bar = ui_bw - 124;
+  ui_j = 0;
+  loop(3,
+    ui_bx = ui_pad + ui_j * ui_bw;
+    ui_on = ui_j == 0 ? bal_on : ui_j == 1 ? corr_on : lcorr_on;
+    ui_v  = ui_j == 0 ? bal_db : ui_j == 1 ? corr : lcorr;
+    ui_mn = ui_j == 0 ? 0.0 : ui_j == 1 ? cmin : clmin;
+    gfx_setfont(2);
+    gfx_r = gfx_g = gfx_b = ui_on ? 0.72 : 0.35; gfx_a = 1.0;
+    gfx_x = ui_bx; gfx_y = ui_by + 2;
+    gfx_drawstr(ui_j == 0 ? "BAL dB" : ui_j == 1 ? "CORR" : "LOW CORR");
+    gfx_x = ui_bx; gfx_y = ui_by + 18;
+    ui_on ? gfx_drawnumber(ui_v, 2) : gfx_drawstr("--");
+    gfx_x = ui_bx + 70;  gfx_y = ui_by + 18;
+    gfx_drawstr(ui_j == 0 ? "L" : "-1");
+    gfx_x = ui_bx + 98 + ui_bar; gfx_y = ui_by + 18;
+    gfx_drawstr(ui_j == 0 ? "R" : "+1");
+    ui_j == 0 ? (
+      gfxm_cbar(ui_bx + 92, ui_by + 18, ui_bar, 12, ui_on ? -ui_v / BAL_FS_DB : 0.0, 0.0, 0.0,
+                0.78, 0.80, 0.84);
+    ) : (
+
+      gfxm_cbar(ui_bx + 92, ui_by + 18, ui_bar, 12, ui_v,
+                ui_mn < 1.0 && ui_mn > 0.0 ? ui_mn : 0.0, ui_mn < 0.0 ? ui_mn : 0.0,
+                ui_on ? (ui_v < 0.0 ? 0.90 : 0.30) : 0.35, ui_on ? (ui_v < 0.0 ? 0.35 : 0.80) : 0.35,
+                ui_on ? (ui_v < 0.0 ? 0.30 : 0.45) : 0.38);
+    );
+    ui_j += 1;
+  );
+);

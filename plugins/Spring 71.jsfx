@@ -1,0 +1,261 @@
+desc:Spring 71
+Version: 0.1.0
+author: Théo Delecour
+tags: reverb spring
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Spring 71.md
+about:
+  Spring 71 -- spring reverb based on a classic 1971 hardware
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Spring 71.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_sat.jsfx-inc
+import lib/lib_alive.jsfx-inc
+import lib/lib_reverb.jsfx-inc
+
+slider1:mix_pct=100<0,100,1>Mix (%)
+slider2:predelay_ms=0<0,200,0.1:log>Pre-delay (ms)
+
+slider11:decay_s=3.0<1.5,8,0.05:log>Decay (s)
+slider12:diffusion_pct=70<0,100,1>Diffusion (%)
+slider13:damp_pct=43<0,100,1>Damping (%)
+slider14:boing_pct=0<0,100,1>Boing (%)
+
+slider21:hpf_hz=150<20,500,1:log>HPF (Hz)
+slider22:lpf_hz=3000<800,8000,10:log>LPF (Hz)
+
+slider31:analog_pct=0<0,100,1>Analog (%)
+slider32:chan_id=0<0,128,1>Channel ID (0 = auto)
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+
+ext_tail_size = -1;
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+RET_A_MS  = 86.4;
+RET_B_MS  = 88.9;
+PD_A_MS   = 3.7;
+PD_B_MS   = 4.7;
+
+LOOP_A_MS = RET_A_MS - PD_A_MS;
+LOOP_B_MS = RET_B_MS - PD_B_MS;
+PD_MAX_MS = 200.0;
+
+DA1_MS = 5.89;  DA2_MS = 9.05;  DA3_MS = 12.90;
+DB1_MS = 8.45;  DB2_MS = 12.27; DB3_MS = 13.68;
+DIFF_MAX   = 0.7;
+
+BOING_N    = 32;
+BOING_K44  = 2.0;
+BOING_GMAX = 0.9;
+
+BOING_SMAX = (1.0 + BOING_GMAX) / (1.0 - BOING_GMAX);
+CAL_HZ     = 450.0;
+DAMP_HZ    = 650.0;
+DAMP_KMAX  = 3.0;
+LC_HZ      = 150.0;
+LC_KAPPA   = 0.10;
+PICKUP_MULT = 2.0;
+WET_TRIM   = 1.76;
+
+DCB_HZ     = 45.0;
+SAT_DRIVE  = 2.0;
+TOL_SIZE   = 0.004;
+TOL_DRIVE  = 0.06;
+DRIFT_AMT  = 0.0025;
+DRIFT_HZ   = 0.13;
+HEADROOM   = 1.012;
+
+(srate != last_sr) ? (
+  msmp = srate * 0.001;
+
+  bk    = max(1.0, floor(BOING_K44 * srate / 44100.0 + 0.5));
+  bbulk = BOING_N * bk;
+
+  fm = 0;
+
+  pd_max = ceil((PD_MAX_MS + PD_B_MS) * msmp) + 2;
+  predelay.dl_setbuf(fm, pd_max);  fm += pd_max;
+
+  L_da1 = floor(DA1_MS*msmp + 0.5);  L_da2 = floor(DA2_MS*msmp + 0.5);
+  L_da3 = floor(DA3_MS*msmp + 0.5);  L_db1 = floor(DB1_MS*msmp + 0.5);
+  L_db2 = floor(DB2_MS*msmp + 0.5);  L_db3 = floor(DB3_MS*msmp + 0.5);
+  n = ceil(L_da1)+2;  dfa1.ap_setbuf(fm, n);  fm += n;
+  n = ceil(L_da2)+2;  dfa2.ap_setbuf(fm, n);  fm += n;
+  n = ceil(L_da3)+2;  dfa3.ap_setbuf(fm, n);  fm += n;
+  n = ceil(L_db1)+2;  dfb1.ap_setbuf(fm, n);  fm += n;
+  n = ceil(L_db2)+2;  dfb2.ap_setbuf(fm, n);  fm += n;
+  n = ceil(L_db3)+2;  dfb3.ap_setbuf(fm, n);  fm += n;
+
+  L_pa = floor(LOOP_A_MS*msmp + 0.5) - (L_da1 + L_da2 + L_da3) - bbulk - 1.0;
+  L_pb = floor(LOOP_B_MS*msmp + 0.5) - (L_db1 + L_db2 + L_db3) - bbulk - 1.0;
+  n = ceil(L_pa*HEADROOM)+2;  pureA.dl_setbuf(fm, n);  fm += n;
+  n = ceil(L_pb*HEADROOM)+2;  pureB.dl_setbuf(fm, n);  fm += n;
+
+  n = BOING_N * (bk + 2);
+  boA.apc_setbuf(fm, BOING_N, bk + 2);  fm += n;
+  boB.apc_setbuf(fm, BOING_N, bk + 2);  fm += n;
+
+  fbA = 0;  fbB = 0;
+  last_sr = srate;
+);
+
+mixSm.sm_set();     pdAsm.sm_set(8);    pdBsm.sm_set(8);   diffSm.sm_set(10);
+smFcd.sm_set();     smFcp.sm_set();
+FCD_DZ = 0.000000001;
+gAsm.sm_set(10);    gBsm.sm_set(10);    dhAsm.sm_set(10);  dhBsm.sm_set(10);
+lcAsm.sm_set(10);   lcBsm.sm_set(10);   boSm.sm_set(10);
+sdAsm.sm_set(10);   sdBsm.sm_set(10);   drAsm.sm_set(4);   drBsm.sm_set(4);
+wgAsm.sm_set(10);   wgBsm.sm_set(10);
+
+dcbA.onepole_set(DCB_HZ);   dcbB.onepole_set(DCB_HZ);
+dampA.onepole_set(DAMP_HZ); dampB.onepole_set(DAMP_HZ);
+lcA.onepole_set(LC_HZ);     lcB.onepole_set(LC_HZ);
+
+ui.calhi.onepole_set(DAMP_HZ);
+ui.callo.onepole_set(LC_HZ);
+ui.calhi.onepole_resp(hz2omega(min(CAL_HZ, srate * 0.45)));
+ui.callo.onepole_resp(hz2omega(min(CAL_HZ, srate * 0.45)));
+Q_HI = ui.calhi.rhp;
+Q_LO = ui.callo.rlp;
+
+I_HI = ui.calhi.ihp;
+I_LO = ui.callo.ilp;
+
+driftAlfo.lfo_set(DRIFT_HZ);
+driftBlfo.lfo_set(lfo_hz_b(DRIFT_HZ));
+
+@block
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+analog01 = min(1.0, max(0.0, analog_pct / 100.0));
+
+chan_id <= 0 ? ( chan_id = chid_next(); sliderchange(chan_id); ) : chid_seen(chan_id);
+id.rng_seed(chan_id);
+chan_id != drift_seeded_id ? (
+  driftAlfo.lfo_seed(0.113 * chan_id);
+  driftBlfo.lfo_seed(0.371 * chan_id + 0.5);
+  drift_seeded_id = chan_id;
+);
+
+tsz.tol_pair(id.rng(), id.rng(), TOL_SIZE,  analog01);
+tdr.tol_pair(id.rng(), id.rng(), TOL_DRIVE, analog01);
+
+mix_t  = mix_pct / 100.0;
+pdA_t  = max(1.0, (predelay_ms + PD_A_MS) * msmp);
+pdB_t  = max(1.0, (predelay_ms + PD_B_MS) * msmp);
+diff_t = DIFF_MAX * (diffusion_pct / 100.0);
+
+bs     = 1.0 + (BOING_SMAX - 1.0) * (boing_pct / 100.0);
+bo_t   = (bs - 1.0) / (bs + 1.0);
+
+kap    = DAMP_KMAX * (damp_pct / 100.0);
+t60law = decay_s * (1.0 + kap * Q_HI + LC_KAPPA * Q_LO);
+
+gA_t = min(0.98, 10.0 ^ ( -3.0 * (LOOP_A_MS * 0.001) / t60law ));
+gB_t = min(0.98, 10.0 ^ ( -3.0 * (LOOP_B_MS * 0.001) / t60law ));
+
+dhA_t = 1.0 - gA_t ^ kap;
+dhB_t = 1.0 - gB_t ^ kap;
+
+lcA_t = 1.0 - gA_t ^ LC_KAPPA;
+lcB_t = 1.0 - gB_t ^ LC_KAPPA;
+
+shA_r = 1.0 - dhA_t * Q_HI;   shA_i = -dhA_t * I_HI;
+slA_r = 1.0 - lcA_t * Q_LO;   slA_i = -lcA_t * I_LO;
+shB_r = 1.0 - dhB_t * Q_HI;   shB_i = -dhB_t * I_HI;
+slB_r = 1.0 - lcB_t * Q_LO;   slB_i = -lcB_t * I_LO;
+wgA_t = WET_TRIM * rvnorm(gA_t * gA_t * (shA_r*shA_r + shA_i*shA_i)
+                                      * (slA_r*slA_r + slA_i*slA_i), 1.0);
+wgB_t = WET_TRIM * rvnorm(gB_t * gB_t * (shB_r*shB_r + shB_i*shB_i)
+                                      * (slB_r*slB_r + slB_i*slB_i), 1.0);
+
+sdA_t = SAT_DRIVE * analog01 * tdr.tolA;
+sdB_t = SAT_DRIVE * analog01 * tdr.tolB;
+
+drA_t = tsz.tolA * (1.0 + DRIFT_AMT * analog01 * driftAlfo.lfo_tick());
+drB_t = tsz.tolB * (1.0 + DRIFT_AMT * analog01 * driftBlfo.lfo_tick());
+
+nyq = srate * 0.45;
+fcd = min(lpf_hz, nyq);
+drvHP.onepole_set(min(hpf_hz, nyq));
+
+fcp = min(lpf_hz * PICKUP_MULT, nyq);
+
+@sample
+
+x = (spl0 + spl1) * DET_NORM;
+drvHP.onepole_tick(x);  x = drvHP.hp;
+
+fcd_s = smFcd.sm(fcd);
+abs(fcd_s - fcd_c) > FCD_DZ ? (
+  fcd_c = fcd_s;
+  drvLP1.onepole_set(fcd_c);
+  drvLP2.bq_setMatchedLP(fcd_c, 1.0);
+);
+fcp_s = smFcp.sm(fcp);
+abs(fcp_s - fcp_c) > FCD_DZ ? (
+  fcp_c = fcp_s;
+  pkA.onepole_set(fcp_c);
+  pkB.onepole_set(fcp_c);
+);
+x = drvLP1.onepole_tick(x);
+x = drvLP2.bq(x);
+predelay.dl_write(x);
+xa = predelay.dl_read(pdAsm.sm(pdA_t));
+xb = predelay.dl_read(pdBsm.sm(pdB_t));
+
+dfg = diffSm.sm(diff_t);
+bog = boSm.sm(bo_t);
+gA  = gAsm.sm(gA_t);    gB  = gBsm.sm(gB_t);
+dh_a = dhAsm.sm(dhA_t);   dh_b = dhBsm.sm(dhB_t);
+lcd_a = lcAsm.sm(lcA_t);  lcd_b = lcBsm.sm(lcB_t);
+sdA = sdAsm.sm(sdA_t);  sdB = sdBsm.sm(sdB_t);
+mA  = drAsm.sm(drA_t);  mB  = drBsm.sm(drB_t);
+
+sa = xa + fbA;
+sa = dfa1.ap_tick_at(sa, L_da1, dfg);
+sa = dfa2.ap_tick_at(sa, L_da2, dfg);
+sa = dfa3.ap_tick_at(sa, L_da3, dfg);
+nodeA = sa;
+pureA.dl_write(nodeA);
+a = pureA.dl_read(L_pa * mA);
+dampA.onepole_tick(a);  a = a - dh_a * dampA.hp;
+lcA.onepole_tick(a);    a = a - lcd_a * lcA.lp;
+a = a * gA;
+a = boA.apc_tick(a, bk, bog);
+nlA = sat_shape(a, sdA, 0.0) - a;
+dcbA.onepole_tick(nlA);
+fbA = a + dcbA.hp;
+
+sb = xb + fbB;
+sb = dfb1.ap_tick_at(sb, L_db1, dfg);
+sb = dfb2.ap_tick_at(sb, L_db2, dfg);
+sb = dfb3.ap_tick_at(sb, L_db3, dfg);
+nodeB = sb;
+pureB.dl_write(nodeB);
+b = pureB.dl_read(L_pb * mB);
+dampB.onepole_tick(b);  b = b - dh_b * dampB.hp;
+lcB.onepole_tick(b);    b = b - lcd_b * lcB.lp;
+b = b * gB;
+b = boB.apc_tick(b, bk, bog);
+nlB = sat_shape(b, sdB, 0.0) - b;
+dcbB.onepole_tick(nlB);
+fbB = b + dcbB.hp;
+
+wa = pkA.onepole_tick(nodeA) * wgAsm.sm(wgA_t);
+wb = pkB.onepole_tick(nodeB) * wgBsm.sm(wgB_t);
+m  = mixSm.sm(mix_t);
+spl0 = spl0 * (1.0 - m) + wa * m;
+spl1 = spl1 * (1.0 - m) + wb * m;

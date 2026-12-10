@@ -1,0 +1,363 @@
+desc:Sculpture EQ
+Version: 0.1.0
+author: Théo Delecour
+tags: filter eq resonant allpass
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Sculpture EQ.md
+about:
+  Sculpture EQ -- resonant filter and low-end shaper
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Sculpture EQ.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_alive.jsfx-inc
+import lib/lib_gfx.jsfx-inc
+import lib/lib_spectrum.jsfx-inc
+
+slider1:hpf_on=1<0,1,1{Off,On}>HPF (18 dB/oct)
+slider2:hpf_hz=40<20,2000,1:log>HPF (Hz)
+slider3:hpf_q=0.707<0.5,10,0.01>HPF Q
+
+slider11:lpf_on=0<0,1,1{Off,On}>LPF (18 dB/oct)
+slider12:lpf_hz=8000<200,20000,1:log>LPF (Hz)
+slider13:lpf_q=0.707<0.5,10,0.01>LPF Q
+
+slider21:ap_mode=0<0,3,1{Off,1x,2x,Spread}>AP mode
+slider22:ap_hz=80<30,300,1:log>AP (Hz)
+slider23:ap_q=0.707<0.5,8,0.01>AP Q
+
+slider31:out_db=0<-24,24,0.1>Output (dB)
+
+slider41:analog_pct=0<0,100,1>Analog (%)
+slider42:chan_id=0<0,128,1>Channel ID (0 = auto)
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+SPREAD    = 2.0;
+
+AP_ENV    = 0.375;
+Q_SH      = 0.20;
+TRANS_THR = 0.35;
+
+TRANS_THR_S = sag_squash(TRANS_THR);
+TOL_FREQ  = 0.0025;
+TOL_Q     = 0.015;
+TOL_GAIN  = 0.015;
+Q_MAX     = 40.0;
+
+nyq = srate * 0.45;
+
+ext_tail_size = -1;
+
+function smg_hold(target) instance(ly, qh_on, qh_t, qh_y) local(l0) (
+  (qh_on && target === qh_t) ? qh_y : (
+    l0 = ly;
+    qh_y = this.smg(target);
+    qh_on = (ly === l0);
+    qh_t = target;
+    qh_y;
+  );
+);
+
+function hpf_upd(f, q) instance(hpc_f, hpc_q) (
+  f !== hpc_f ? (
+    this.hpf1.onepole_set(min(f, nyq));  this.hpf2.svf_set(min(f, nyq), q);  hpc_f = f;  hpc_q = q;
+  ) : q !== hpc_q ? (
+    this.hpf2.svf_setQ(q);  hpc_q = q;
+  );
+);
+function lpf_upd(f, q) instance(lpc_f, lpc_q) (
+  f !== lpc_f ? (
+    this.lpf1.bq_setMatchedLP1(min(f, nyq));  this.lpf2.bq_setMatchedLP(min(f, nyq), q);  lpc_f = f;  lpc_q = q;
+  ) : q !== lpc_q ? (
+    this.lpf2.bq_setMatchedLP(min(f, nyq), q);  lpc_q = q;
+  );
+);
+function ap_upd(f1, f2, q) instance(apc_f1, apc_f2, apc_q) (
+  f1 !== apc_f1 ? this.ap1.svf_set(min(f1, nyq), q) : q !== apc_q ? this.ap1.svf_setQ(q);
+  f2 !== apc_f2 ? this.ap2.svf_set(min(f2, nyq), q) : q !== apc_q ? this.ap2.svf_setQ(q);
+  apc_f1 = f1;  apc_f2 = f2;  apc_q = q;
+);
+
+progSag.sag_set(0.003, 0.120, 0.400, 2.0);
+
+smHpfFL.sm_set(); smHpfFR.sm_set();
+smHpfQL.sm_set(); smHpfQR.sm_set();
+smLpfFL.sm_set(); smLpfFR.sm_set();
+smLpfQL.sm_set(); smLpfQR.sm_set();
+smAp1FL.sm_set(); smAp1FR.sm_set();
+smAp2FL.sm_set(); smAp2FR.sm_set();
+smApQL.sm_set();  smApQR.sm_set();
+smHpOn.sm_set();  smLpOn.sm_set();
+smApOn.sm_set();  smAp2On.sm_set();
+smOutL.sm_set();  smOutR.sm_set();
+
+SPA_FFT   = 8192;
+SPA_COLS  = 1024;
+SPA_FLOOR = -90.0;
+SPA_CEIL  = 0.0;
+SPA_TILT  = 4.5;
+SPA_PIVOT = 1000.0;
+SPA_DECAY = 0.35;
+CURVE_TOP = 24.0;
+CURVE_BOT = -36.0;
+UI_FMIN   = 20.0;
+UI_FMAX   = 20000.0;
+UI_GD_EPS = 0.0015;
+LVM_WIN = 0.4;  LVM_GATE = -60.0;  LVM_RANGE = 12.0;
+
+lvm.lvm_set(LVM_WIN, LVM_GATE);  lvm.lvm_reset();
+
+freemem = 0;
+spabuf  = freemem; freemem += 2 * SPA_FFT + SPA_FFT / 2 + 1 + SPA_COLS;
+magbuf  = freemem; freemem += SPA_COLS;
+gdbuf   = freemem; freemem += SPA_COLS;
+spa.spa_setbuf(spabuf, SPA_FFT, SPA_COLS);
+spa.spa_set(SPA_FLOOR, SPA_CEIL, SPA_TILT, SPA_PIVOT, SPA_DECAY);
+
+function ui_resp(w) local(ar, ai, br, bi, cr, ci) (
+  br = 1.0; bi = 0.0;
+  hpOn_t ? (
+    ui.hp1.onepole_resp(w);
+    ui.hp2.svf_resp(w);
+    br = ui.hp1.rhp * ui.hp2.rhp - ui.hp1.ihp * ui.hp2.ihp;
+    bi = ui.hp1.rhp * ui.hp2.ihp + ui.hp1.ihp * ui.hp2.rhp;
+  );
+  lpOn_t ? (
+    ui.lp1.bq_resp(w);
+    ui.lp2.bq_resp(w);
+    cr = ui.lp1.rbq * ui.lp2.rbq - ui.lp1.ibq * ui.lp2.ibq;
+    ci = ui.lp1.rbq * ui.lp2.ibq + ui.lp1.ibq * ui.lp2.rbq;
+    ar = br * cr - bi * ci;
+    ai = br * ci + bi * cr;
+    br = ar; bi = ai;
+  );
+  apOn_t ? (
+    ui.ap1.svf_resp(w);
+    ar = br * ui.ap1.rap - bi * ui.ap1.iap;
+    ai = br * ui.ap1.iap + bi * ui.ap1.rap;
+    br = ar; bi = ai;
+    ap2On_t ? (
+      ui.ap2.svf_resp(w);
+      ar = br * ui.ap2.rap - bi * ui.ap2.iap;
+      ai = br * ui.ap2.iap + bi * ui.ap2.rap;
+      br = ar; bi = ai;
+    );
+  );
+  ui_hr = br; ui_hi = bi;
+);
+
+seed_inited = 0;
+
+ui_dirty = 1;
+ui_cols_last = 0;
+
+@slider
+ui_dirty = 1;
+
+analog01 = analog_pct / 100.0;
+
+chan_id <= 0 ? ( chan_id = chid_next(); sliderchange(chan_id); ) : chid_seen(chan_id);
+id.rng_seed(chan_id);
+tolp.tol_pair(id.rng(), id.rng(), TOL_FREQ, analog01);  tf_hpL = tolp.tolA;  tf_hpR = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_FREQ, analog01);  tf_lpL = tolp.tolA;  tf_lpR = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_FREQ, analog01);  tf_apL = tolp.tolA;  tf_apR = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_Q,    analog01);  tq_hpL = tolp.tolA;  tq_hpR = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_Q,    analog01);  tq_lpL = tolp.tolA;  tq_lpR = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_GAIN, analog01);  tg_L   = tolp.tolA;  tg_R   = tolp.tolB;
+
+!seed_inited ? (
+  shRngL.rng_seed(id.rng() * 2000000000.0 + 1.0);
+  shRngR.rng_seed(id.rng() * 2000000000.0 + 1.0);
+  shRngLpL.rng_seed(id.rng() * 2000000000.0 + 1.0);
+  shRngLpR.rng_seed(id.rng() * 2000000000.0 + 1.0);
+  seed_inited = 1;
+);
+
+hpfF_L = min(max(hpf_hz * tf_hpL, 20.0), nyq);
+hpfF_R = min(max(hpf_hz * tf_hpR, 20.0), nyq);
+lpfF_L = min(max(lpf_hz * tf_lpL, 20.0), nyq);
+lpfF_R = min(max(lpf_hz * tf_lpR, 20.0), nyq);
+apF_L  = min(max(ap_hz  * tf_apL, 20.0), nyq);
+apF_R  = min(max(ap_hz  * tf_apR, 20.0), nyq);
+hpfQ_L = min(max(hpf_q  * tq_hpL, 0.3), Q_MAX);
+hpfQ_R = min(max(hpf_q  * tq_hpR, 0.3), Q_MAX);
+lpfQ_L = min(max(lpf_q  * tq_lpL, 0.3), Q_MAX);
+lpfQ_R = min(max(lpf_q  * tq_lpR, 0.3), Q_MAX);
+apQ_c  = min(max(ap_q, 0.3), Q_MAX);
+
+out_L_t = db2lin(out_db) * tg_L;
+out_R_t = db2lin(out_db) * tg_R;
+
+hpOn_t = (hpf_on >= 1);
+lpOn_t = (lpf_on >= 1);
+
+apOn_t  = (ap_mode >= 1);
+ap2On_t = (ap_mode >= 2);
+(ap_mode == 3) ? ( spr1 = 1.0 / SPREAD; spr2 = SPREAD; )
+               : ( spr1 = 1.0;          spr2 = 1.0;     );
+
+@block
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+@sample
+
+spa.spa_tick((spl0 + spl1) * DET_NORM);
+
+inL = spl0;  inR = spl1;
+
+det = (abs(spl0) + abs(spl1)) * DET_NORM;
+dev = progSag.sag_tick01(det);
+
+trig    = dev > TRANS_THR_S;
+qshL    = shL.sh_tick(trig, shRngL.rng() * 2.0 - 1.0);
+qshR    = shR.sh_tick(trig, shRngR.rng() * 2.0 - 1.0);
+qshLpL  = shLpL.sh_tick(trig, shRngLpL.rng() * 2.0 - 1.0);
+qshLpR  = shLpR.sh_tick(trig, shRngLpR.rng() * 2.0 - 1.0);
+
+hpfQL_s = smHpfQL.smg_hold(min(max(hpfQ_L * (1.0 + Q_SH * analog01 * qshL), 0.3), Q_MAX));
+hpfQR_s = smHpfQR.smg_hold(min(max(hpfQ_R * (1.0 + Q_SH * analog01 * qshR), 0.3), Q_MAX));
+hpfFL_s = smHpfFL.sm(hpfF_L);
+hpfFR_s = smHpfFR.sm(hpfF_R);
+lpfQL_s = smLpfQL.smg_hold(min(max(lpfQ_L * (1.0 + Q_SH * analog01 * qshLpL), 0.3), Q_MAX));
+lpfQR_s = smLpfQR.smg_hold(min(max(lpfQ_R * (1.0 + Q_SH * analog01 * qshLpR), 0.3), Q_MAX));
+lpfFL_s = smLpfFL.sm(lpfF_L);
+lpfFR_s = smLpfFR.sm(lpfF_R);
+
+apBaseL = apF_L * (1.0 + AP_ENV * analog01 * dev);
+apBaseR = apF_R * (1.0 + AP_ENV * analog01 * dev);
+apQL_s  = smApQL.smg_hold(apQ_c);
+apQR_s  = smApQR.smg_hold(apQ_c);
+hpon_s  = smHpOn.sm(hpOn_t);
+lpon_s  = smLpOn.sm(lpOn_t);
+apon_s  = smApOn.sm(apOn_t);
+ap2on_s = smAp2On.sm(ap2On_t);
+
+dryL = spl0;   dryR = spl1;
+left.hpf_upd(hpfFL_s, hpfQL_s);        right.hpf_upd(hpfFR_s, hpfQR_s);
+left.hpf1.onepole_tick(dryL);          right.hpf1.onepole_tick(dryR);
+left.hpf2.svf_tick(left.hpf1.hp);      right.hpf2.svf_tick(right.hpf1.hp);
+spl0 = dryL + (left.hpf2.hp  - dryL) * hpon_s;
+spl1 = dryR + (right.hpf2.hp - dryR) * hpon_s;
+
+dryL = spl0;   dryR = spl1;
+left.lpf_upd(lpfFL_s, lpfQL_s);                right.lpf_upd(lpfFR_s, lpfQR_s);
+wetL = left.lpf2.bq(left.lpf1.bq(dryL));       wetR = right.lpf2.bq(right.lpf1.bq(dryR));
+spl0 = dryL + (wetL - dryL) * lpon_s;
+spl1 = dryR + (wetR - dryR) * lpon_s;
+
+f1L = smAp1FL.sm(min(max(apBaseL * spr1, 20.0), nyq));   f1R = smAp1FR.sm(min(max(apBaseR * spr1, 20.0), nyq));
+f2L = smAp2FL.sm(min(max(apBaseL * spr2, 20.0), nyq));   f2R = smAp2FR.sm(min(max(apBaseR * spr2, 20.0), nyq));
+
+left.ap_upd(f1L, f2L, apQL_s);   right.ap_upd(f1R, f2R, apQR_s);
+
+left.ap1.svf_tick(spl0);         right.ap1.svf_tick(spl1);
+a1L = left.ap1.ap;               a1R = right.ap1.ap;
+
+left.ap2.svf_tick(a1L);          right.ap2.svf_tick(a1R);
+chainL = a1L + (left.ap2.ap  - a1L) * ap2on_s;
+chainR = a1R + (right.ap2.ap - a1R) * ap2on_s;
+
+spl0 = spl0 + (chainL - spl0) * apon_s;
+spl1 = spl1 + (chainR - spl1) * apon_s;
+
+spl0 *= smOutL.sm(out_L_t);
+spl1 *= smOutR.sm(out_R_t);
+
+lvm.lvm_tick(inL, inR, spl0, spl1);
+
+@gfx 560 330
+
+gfx_setfont(1, "Arial", 16);
+gfx_setfont(2, "Arial", 12);
+ui_pad = 12;
+ui_px = ui_pad;
+ui_py = ui_pad + 22;
+ui_pw = gfx_w - 2 * ui_pad;
+ui_ph = gfx_h - ui_py - ui_pad - 26;
+
+(ui_pw >= 16 && ui_ph >= 16) ? (
+
+  spa.spa_axis(ui_pw, UI_FMIN, UI_FMAX);
+  ui_cols = spa.cols;
+
+  (ui_dirty || ui_cols != ui_cols_last) ? (
+    ui_dirty = 0;
+    ui_cols_last = ui_cols;
+
+    ui_nyq = srate * 0.45;
+    ui_hf  = min(max(hpf_hz, 20.0), ui_nyq);
+    ui_hq  = min(max(hpf_q, 0.3), Q_MAX);
+    ui_lf  = min(max(lpf_hz, 20.0), ui_nyq);
+    ui_lq  = min(max(lpf_q, 0.3), Q_MAX);
+    ui.hp1.onepole_set(ui_hf);
+    ui.hp2.svf_set(ui_hf, ui_hq);
+    ui.lp1.bq_setMatchedLP1(ui_lf);
+    ui.lp2.bq_setMatchedLP(ui_lf, ui_lq);
+    ui.ap1.svf_set(min(max(ap_hz * spr1, 20.0), ui_nyq), apQ_c);
+    ui.ap2.svf_set(min(max(ap_hz * spr2, 20.0), ui_nyq), apQ_c);
+
+    ui_c = 0;
+    loop(ui_cols,
+      ui_fc = spa.spa_hz(ui_c);
+      ui_w  = 2.0 * $pi * ui_fc / srate;
+
+      ui_resp(ui_w);
+      magbuf[ui_c] = 10.0 * log10(max(ui_hr * ui_hr + ui_hi * ui_hi, DENORM));
+
+      ui_w1 = ui_w * (1.0 - UI_GD_EPS);
+      ui_w2 = ui_w * (1.0 + UI_GD_EPS);
+      ui_resp(ui_w1); ui_p1 = atan2(ui_hi, ui_hr);
+      ui_resp(ui_w2); ui_p2 = atan2(ui_hi, ui_hr);
+      ui_dp = ui_p2 - ui_p1;
+      ui_dp >  $pi ? ui_dp -= 2.0 * $pi;
+      ui_dp < -$pi ? ui_dp += 2.0 * $pi;
+      gdbuf[ui_c] = -ui_dp / (ui_w2 - ui_w1) / srate * 1000.0;
+      ui_c += 1;
+    );
+    ui_gdmax = spq_nice_max(gdbuf, ui_cols);
+  );
+
+  gfx_setfont(1);
+  gfx_r = gfx_g = gfx_b = 0.72; gfx_a = 1.0;
+  gfx_x = ui_pad; gfx_y = ui_pad;
+  gfx_drawstr("Sculpt -- input spectrum, ");
+  gfx_r = 0.95; gfx_g = 0.62; gfx_b = 0.25;
+  gfx_drawstr("magnitude");
+  gfx_r = gfx_g = gfx_b = 0.50;
+  gfx_drawstr("  /  ");
+  gfx_r = 0.45; gfx_g = 0.85; gfx_b = 0.60;
+  gfx_drawstr("group delay 0-");
+  gfx_drawnumber(ui_gdmax, 0);
+  gfx_drawstr(" ms");
+
+  gfx_r = 0.09; gfx_g = 0.09; gfx_b = 0.11; gfx_a = 1.0;
+  gfx_rect(ui_px, ui_py, ui_pw, ui_ph);
+  spa.spa_grid(ui_px, ui_py, ui_pw, ui_ph, UI_FMIN, UI_FMAX, 2);
+  spa.spa_draw(ui_px, ui_py, ui_pw, ui_ph, UI_FMIN, UI_FMAX, 0.38, 0.72, 0.95);
+  spq_lin_curve(gdbuf, ui_cols, ui_px, ui_py, ui_pw, ui_ph, ui_gdmax,
+                0.45, 0.85, 0.60, 1);
+  spq_db_curve(magbuf, ui_cols, ui_px, ui_py, ui_pw, ui_ph,
+               CURVE_TOP, CURVE_BOT, 0.95, 0.62, 0.25, 0);
+
+  ui_lvy = ui_py + ui_ph + 6;
+  gfx_r = gfx_g = gfx_b = 0.85; gfx_a = 1.0;
+  gfx_x = ui_pad; gfx_y = ui_lvy + 2;
+  gfx_drawstr("Match ");
+  lvm.active ? (
+    lvm.db >= 0 ? gfx_drawstr("+");
+    gfx_drawnumber(lvm.db, 1);  gfx_drawstr(" dB");
+  ) : gfx_drawstr("--");
+  gfxm_delta_bar(ui_pad + 96, ui_lvy, gfx_w - 2*ui_pad - 96, 16, lvm.db, LVM_RANGE, lvm.active);
+);

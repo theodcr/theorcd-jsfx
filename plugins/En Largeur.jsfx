@@ -1,0 +1,119 @@
+desc:En Largeur
+Version: 0.1.0
+author: Théo Delecour
+tags: stereo widener mid-side utility
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/En Largeur.md
+about:
+  En Largeur -- mono-safe stereo widener
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/En Largeur.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_alive.jsfx-inc
+
+slider1:delay_ms=14<0.1,30,0.01:log>Delay (ms)
+slider2:vol_db=-10<-24,6,0.1>Side level (dB)
+
+slider11:hpf_hz=250<20,2000,1:log>HPF (Hz)
+slider12:lpf_hz=12000<1000,20000,10:log>LPF (Hz)
+
+slider21:analog_pct=0<0,100,1>Analog (%)
+slider22:chan_id=0<0,128,1>Channel ID (0 = auto)
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+
+MOD_MS    = 0.15;
+MOD_HZ    = 0.20;
+LPF_INT   = 0.05;
+XTALK_DB  = -55.0;
+XTALK_HF  = 4000.0;
+SVF_Q     = 1.0;
+TOL_TIME  = 0.02;
+TOL_FREQ  = 0.005;
+TOL_GAIN  = 0.03;
+
+nyq       = srate * 0.45;
+
+maxd_samp = ceil(30.0 * 0.001 * srate);
+mod_samp  = ceil(MOD_MS * 0.001 * srate);
+maxlen    = maxd_samp + mod_samp + 8;
+min_samp  = max(0.1 * 0.001 * srate, 2.0);
+max_read  = maxlen - 3.0;
+
+freemem = 0;
+wet.dl.dl_setbuf(0, maxlen);
+freemem = maxlen;
+
+xt.xtalk_set(XTALK_DB, XTALK_HF);
+
+modLfo.lfo_set(MOD_HZ);
+
+smDel.sm_set();
+smVol.sm_set();
+smAn.sm_set();
+
+seed_inited = 0;
+
+@slider
+analog01 = analog_pct / 100.0;
+
+chan_id <= 0 ? ( chan_id = chid_next(); sliderchange(chan_id); ) : chid_seen(chan_id);
+id.rng_seed(chan_id);
+tt   = tol_mul(id.rng(), TOL_TIME, analog01);
+tf_h = tol_mul(id.rng(), TOL_FREQ, analog01);
+tf_l = tol_mul(id.rng(), TOL_FREQ, analog01);
+tg   = tol_mul(id.rng(), TOL_GAIN, analog01);
+
+!seed_inited ? (
+  modLfo.lfo_seed(id.rng());
+  seed_inited = 1;
+);
+
+delBase = min(max(delay_ms * 0.001 * srate * tt, min_samp), max_read);
+
+vol_t = db2lin(vol_db) * tg;
+
+hpf_f   = min(max(hpf_hz * tf_h, 20.0), nyq);
+lpf_mul = 1.0 - LPF_INT * analog01 * (delay_ms / 30.0);
+lpf_f   = min(max(lpf_hz * lpf_mul * tf_l, 100.0), nyq);
+
+wet.hp1.onepole_set(hpf_f);  wet.hp2.svf_set(hpf_f, SVF_Q);
+wet.lp1.onepole_set(lpf_f);  wet.lp2.svf_set(lpf_f, SVF_Q);
+
+@block
+
+mLfo   = modLfo.lfo_tick();
+modOff = MOD_MS * 0.001 * srate * analog01;
+delTgt = min(max(delBase + modOff * mLfo, min_samp), max_read);
+
+@sample
+
+anS = smAn.sm(analog01);
+
+mid  = (spl0 + spl1) * 0.5;
+side = (spl0 - spl1) * 0.5;
+
+wet.dl.dl_write(mid);
+wsig = wet.dl.dl_read_c(smDel.sm(delTgt));
+
+wet.hp1.onepole_tick(wsig); wsig = wet.hp1.hp;
+wet.hp2.svf_tick(wsig);     wsig = wet.hp2.hp;
+wet.lp1.onepole_tick(wsig); wsig = wet.lp1.lp;
+wet.lp2.svf_tick(wsig);     wsig = wet.lp2.lp;
+
+side = side + smVol.sm(vol_t) * wsig;
+spl0 = mid + side;
+spl1 = mid - side;
+
+xt.xtalk_tick(spl0, spl1);
+spl0 += (xt.outL - spl0) * anS;
+spl1 += (xt.outR - spl1) * anS;

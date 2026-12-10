@@ -1,0 +1,263 @@
+desc:Palette de Saturation
+Version: 0.1.0
+author: Théo Delecour
+tags: saturation distortion drive eq
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Palette de Saturation.md
+about:
+  Palette de Saturation -- tape/tube/transformer saturator with emphasis EQ
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Palette de Saturation.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_sat.jsfx-inc
+import lib/lib_alive.jsfx-inc
+import lib/lib_gfx.jsfx-inc
+
+slider1:model=0<0,2,1{Tape,Tube,Transformer}>Model
+slider2:in_db=0<-12,24,0.1>Input (dB)
+slider3:drive_pct=0<0,100,1>Drive (%)
+slider4:char_pct=50<0,100,1>Character (%)
+slider5:msmode=0<0,1,1{L/R,Mid-Side}>Channels
+
+slider11:lo_db=0<-12,12,0.1>Emphasis low (dB)
+slider12:mid_db=0<-12,12,0.1>Emphasis mid (dB)
+slider13:hi_db=0<-12,12,0.1>Emphasis high (dB)
+
+slider21:out_db=0<-24,24,0.1>Output (dB)
+slider22:mix_pct=100<0,100,1>Mix (%)
+
+slider31:analog_pct=0<0,100,1>Analog (%)
+slider32:chan_id=0<0,128,1>Channel ID (0 = auto)
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+GN_MIN      = 1.3;
+GN_MAX      = 3.5;
+LO_HZ       = 120.0;
+MID_HZ      = 1000.0;
+MID_Q       = 0.9;
+HI_HZ       = 6000.0;
+TAPE_HF_DB  = 3.0;
+TUBE_MID_DB = 3.0;
+XFMR_LF_DB  = 4.0;
+DMAX_TAPE   = 10.0;
+DMAX_TUBE   = 9.0;
+DMAX_XFMR   = 12.0;
+BIAS_MAX    = 0.5;
+TUBE_BIASTOL= 0.15;
+
+SAG_BIAS    = 0.35;
+SAG_GAIN    = 0.18;
+SAG_ANALOG  = 0.5;
+
+DC_HZ       = 5.0;
+TOL_DRIVE   = 0.06;
+TOL_BIAS    = 0.10;
+TOL_GN      = 0.06;
+
+XT_BLEED_DB = -55.0;
+
+XT_HF       = 4000.0;
+LVM_WIN = 0.4;  LVM_GATE = -60.0;  LVM_RANGE = 12.0;
+SIDE_BOOST  = 2.0;
+
+HYST_MAX     = 0.50;
+HYST_HZ      = 3585.0;
+
+BASE_SLEW    = 0.40;
+SLEW_EPS     = 0.001;
+
+oscale = srate / 44100.0;
+
+left.hyst.hyst_set(HYST_HZ);  right.hyst.hyst_set(HYST_HZ);
+
+left.dc.onepole_set(DC_HZ);   right.dc.onepole_set(DC_HZ);
+
+left.slewDc.onepole_set(DC_HZ);   right.slewDc.onepole_set(DC_HZ);
+
+sagm.sag_set(0.005, 0.200, 1.0, 5.0);
+
+xt.xtalk_set(XT_BLEED_DB, XT_HF);
+
+smDrL.sm_set(); smDrR.sm_set();
+smBiL.sm_set(); smBiR.sm_set();
+smMix.sm_set(); smOut.sm_set(); smIn.sm_set();
+smSlw.sm_set(); smHys.sm_set();
+smSag.sm_set(); smGnL.sm_set(); smGnR.sm_set();
+
+smAn.sm_set();
+
+lvm.lvm_set(LVM_WIN, LVM_GATE);  lvm.lvm_reset();
+
+@slider
+analog01 = analog_pct / 100.0;
+drive01  = drive_pct / 100.0;
+char01   = char_pct / 100.0;
+mix01    = mix_pct / 100.0;
+
+chan_id <= 0 ? ( chan_id = chid_next(); sliderchange(chan_id); ) : chid_seen(chan_id);
+id.rng_seed(chan_id);
+tolp.tol_pair(id.rng(), id.rng(), TOL_DRIVE, analog01);  tolDrL = tolp.tolA;  tolDrR = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), TOL_BIAS,  analog01);  tolBiL = tolp.tolA;  tolBiR = tolp.tolB;
+tolp.tol_pair(id.rng(), id.rng(), 1.0, 1.0);
+biasSgnL = tolp.tolA - 1.0;   biasSgnR = tolp.tolB - 1.0;
+tolp.tol_pair(id.rng(), id.rng(), TOL_GN, analog01);     tolGnL = tolp.tolA;  tolGnR = tolp.tolB;
+
+baseLo = model == 2 ? XFMR_LF_DB : 0.0;
+baseMid = model == 1 ? TUBE_MID_DB : 0.0;
+baseHi = model == 0 ? TAPE_HF_DB : 0.0;
+loEff = lo_db + baseLo;  midEff = mid_db + baseMid;  hiEff = hi_db + baseHi;
+
+left.preLo.bq_setLoShelf(LO_HZ, loEff);   right.preLo.bq_setLoShelf(LO_HZ, loEff);
+left.preMid.bq_setPeak(MID_HZ, MID_Q, midEff); right.preMid.bq_setPeak(MID_HZ, MID_Q, midEff);
+left.preHi.bq_setHiShelf(HI_HZ, hiEff);   right.preHi.bq_setHiShelf(HI_HZ, hiEff);
+left.postLo.bq_setInverseOf(left.preLo.b0, left.preLo.b1, left.preLo.b2, left.preLo.a1, left.preLo.a2);
+right.postLo.bq_setInverseOf(right.preLo.b0, right.preLo.b1, right.preLo.b2, right.preLo.a1, right.preLo.a2);
+left.postMid.bq_setInverseOf(left.preMid.b0, left.preMid.b1, left.preMid.b2, left.preMid.a1, left.preMid.a2);
+right.postMid.bq_setInverseOf(right.preMid.b0, right.preMid.b1, right.preMid.b2, right.preMid.a1, right.preMid.a2);
+left.postHi.bq_setInverseOf(left.preHi.b0, left.preHi.b1, left.preHi.b2, left.preHi.a1, left.preHi.a2);
+right.postHi.bq_setInverseOf(right.preHi.b0, right.preHi.b1, right.preHi.b2, right.preHi.a1, right.preHi.a2);
+
+dmax   = model == 0 ? DMAX_TAPE : model == 1 ? DMAX_TUBE : DMAX_XFMR;
+dBase  = drive01 * drive01 * dmax;
+dTgtL  = dBase * tolDrL;   dTgtR = dBase * tolDrR;
+
+biTgtL = model == 2 ? drive01 * char01 * BIAS_MAX * tolBiL
+       : model == 1 ? drive01 * TUBE_BIASTOL * analog01 * biasSgnL : 0.0;
+biTgtR = model == 2 ? drive01 * char01 * BIAS_MAX * tolBiR
+       : model == 1 ? drive01 * TUBE_BIASTOL * analog01 * biasSgnR : 0.0;
+
+sagTgt = char01 * drive01 * (1.0 + SAG_ANALOG * analog01);
+
+gnBase = GN_MIN + (GN_MAX - GN_MIN) * char01;
+gnTgtL = gnBase * tolGnL;   gnTgtR = gnBase * tolGnR;
+
+hystTgt = HYST_MAX * char01 * drive01;
+
+slwTgt = BASE_SLEW * analog01 * drive01;
+
+outTgt = db2lin(out_db);
+inTgt  = db2lin(in_db);
+
+@block
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+@sample
+dryL = spl0; dryR = spl1;
+
+anS = smAn.sm(analog01);
+
+msmode ? (
+  msL = (dryL + dryR) * 0.5;
+  msR = (dryL - dryR) * 0.5 * SIDE_BOOST;
+) : (
+  msL = dryL; msR = dryR;
+);
+inS = smIn.sm(inTgt);   msL *= inS;   msR *= inS;
+
+xeL = left.preLo.bq(msL);  xeL = left.preMid.bq(xeL);  xeL = left.preHi.bq(xeL);
+xeR = right.preLo.bq(msR); xeR = right.preMid.bq(xeR); xeR = right.preHi.bq(xeR);
+
+dSL = smDrL.sm(dTgtL);  dSR = smDrR.sm(dTgtR);
+bSL = smBiL.sm(biTgtL); bSR = smBiR.sm(biTgtR);
+mixS = smMix.sm(mix01); outS = smOut.sm(outTgt);
+
+hystS = smHys.sm(hystTgt);
+left.hyst.hyst_amt(hystS, 0.0);  right.hyst.hyst_amt(hystS, 0.0);
+
+sagS = smSag.sm(sagTgt);
+gnL  = smGnL.sm(gnTgtL);   gnR = smGnR.sm(gnTgtR);
+
+dev = sagm.sag_tick01((abs(xeL) + abs(xeR)) * DET_NORM);
+
+model == 1 ? (
+  biasL = bSL + SAG_BIAS * dev * sagS;
+  biasR = bSR + SAG_BIAS * dev * sagS;
+  gdr = 1.0 - SAG_GAIN * dev * sagS;
+) : (
+  biasL = bSL; biasR = bSR; gdr = 1.0;
+);
+
+model == 0 ? ( biasL = 0.0; biasR = 0.0; );
+
+dgL = dSL < 0.000001 ? 0.000001 : dSL;
+dgR = dSR < 0.000001 ? 0.000001 : dSR;
+uL = xeL * dgL * gdr + biasL;
+uR = xeR * dgR * gdr + biasR;
+model == 0 ? (
+
+  ycL = left.hyst.hyst_curve(uL);
+  ycR = right.hyst.hyst_curve(uR);
+  sL = ycL / dgL;
+  sR = ycR / dgR;
+
+  sL = left.hyst.hyst_inv(sL);
+  sR = right.hyst.hyst_inv(sR);
+) : model == 1 ? (
+
+  sL = (tube_curve(uL, gnL) - tube_curve(biasL, gnL)) / dgL;
+  sR = (tube_curve(uR, gnR) - tube_curve(biasR, gnR)) / dgR;
+) : (
+  sL = (satf(uL) - satf(biasL)) / dgL;
+  sR = (satf(uR) - satf(biasR)) / dgR;
+);
+
+left.dc.onepole_tick(sL - xeL * gdr);    sL = xeL * gdr + left.dc.hp;
+right.dc.onepole_tick(sR - xeR * gdr);   sR = xeR * gdr + right.dc.hp;
+
+wetL = left.postLo.bq(sL);  wetL = left.postMid.bq(wetL);  wetL = left.postHi.bq(wetL);
+wetR = right.postLo.bq(sR); wetR = right.postMid.bq(wetR); wetR = right.postHi.bq(wetR);
+
+msmode ? (
+  wetR /= SIDE_BOOST;
+  wetDecL = wetL + wetR;  wetDecR = wetL - wetR;
+) : (
+  wetDecL = wetL; wetDecR = wetR;
+);
+
+slwS = smSlw.sm(slwTgt);
+slwS < SLEW_EPS ? slwS = 0.0;
+
+slInL = wetDecL;   slInR = wetDecR;
+left.slew.slew_set(slwS, oscale);    wetDecL = left.slew.slew_tick(wetDecL);
+right.slew.slew_set(slwS, oscale);   wetDecR = right.slew.slew_tick(wetDecR);
+left.slewDc.onepole_tick(wetDecL - slInL);    wetDecL = slInL + left.slewDc.hp;
+right.slewDc.onepole_tick(wetDecR - slInR);   wetDecR = slInR + right.slewDc.hp;
+
+spl0 = dryL * (1 - mixS) + wetDecL * mixS * outS;
+spl1 = dryR * (1 - mixS) + wetDecR * mixS * outS;
+
+xt.xtalk_tick(spl0, spl1);
+spl0 += (xt.outL - spl0) * anS;
+spl1 += (xt.outR - spl1) * anS;
+
+lvm.lvm_tick(dryL, dryR, spl0, spl1);
+
+@gfx 420 76
+gfx_setfont(1, "Arial", 16);
+pad = 12;
+gfx_r = gfx_g = gfx_b = 0.80; gfx_a = 1.0;
+gfx_x = pad; gfx_y = pad;
+gfx_drawstr("MultiSat");
+
+lvy = max(pad + 30, gfx_h - 32);
+gfx_r = gfx_g = gfx_b = 0.85; gfx_a = 1.0;
+gfx_x = pad; gfx_y = lvy + 2;
+gfx_drawstr("Match ");
+lvm.active ? (
+  lvm.db >= 0 ? gfx_drawstr("+");
+  gfx_drawnumber(lvm.db, 1);  gfx_drawstr(" dB");
+) : gfx_drawstr("--");
+gfxm_delta_bar(pad + 96, lvy, gfx_w - 2*pad - 96, 16, lvm.db, LVM_RANGE, lvm.active);

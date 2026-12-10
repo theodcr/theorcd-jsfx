@@ -1,0 +1,80 @@
+// lib_core.jsfx-inc -- part of TheoRCD JSFX, by Théo Delecour.
+// https://github.com/theodcr/theorcd-jsfx -- released under GPLv3.
+// NoIndex: true
+@init
+
+function lib_init() ( DENORM = 10.0 ^ -30.0; );
+
+function db2lin(db) ( 10.0 ^ (db / 20.0); );
+function lin2db(x)  ( x > 0 ? 20.0 * log10(x) : -150.0; );
+
+function sec2coef(sec) ( sec > 0 ? exp(-1.0 / (sec * srate)) : 0.0; );
+
+function hz2omega(hz) ( 2.0 * $pi * hz / srate; );
+
+function sm_set(hz)   instance(k) ( hz = (hz == 0) ? 20.0 : hz; k = 1.0 - exp(-2.0 * $pi * hz / srate); );
+function sm_reset(v)  instance(y, primed) ( y = v; primed = 1; );
+function sm(target)   instance(y, k, primed) (
+  primed ? y += (target - y) * k : ( y = target; primed = 1; );
+  y;
+);
+
+function smg_reset(v) instance(ly, gprimed) ( ly = log(max(v, DENORM)); gprimed = 1; );
+function smg(target)  instance(ly, k, gprimed) (
+  gprimed ? ly += (log(max(target, DENORM)) - ly) * k : ( ly = log(max(target, DENORM)); gprimed = 1; );
+  exp(ly);
+);
+
+function smb_setbuf(base, nch) instance(sy, nb, bprimed) (
+  sy = base;  nb = nch;  bprimed = 0;
+  memset(base, 0.0, nch);
+);
+function smb_set(hz) instance(kb) (
+  hz = (hz == 0) ? 20.0 : hz;
+  kb = 1.0 - exp(-2.0 * $pi * hz / srate);
+);
+function smb_tick(p, tp) instance(sy, nb, kb, bprimed) local(c) (
+  bprimed ? (
+    c = 0;  loop(nb, sy[c] += (tp[c] - sy[c]) * kb;  p[c] = sy[c];  c += 1; );
+  ) : (
+    c = 0;  loop(nb, sy[c] = tp[c];  p[c] = tp[c];  c += 1; );
+    bprimed = 1;
+  );
+);
+
+function env_ar(x, atk_c, rel_c) instance(env) (
+  x > env ? env = x + atk_c * (env - x)
+          : env = x + rel_c * (env - x);
+  env += DENORM;
+  env;
+);
+
+function rng_seed(s) instance(seed) (
+  seed = s <= 0 ? 1 : (s >= 2147483647 ? 2147483646 : floor(s));
+  seed = (seed * 1048573) % 2147483647;
+
+  seed = (seed * 16807) % 2147483647;
+);
+function rng() instance(seed) (
+  seed = (seed * 16807) % 2147483647;
+  seed / 2147483647.0;
+);
+
+function tol_mul(r01, range, amt) ( 1.0 + (r01 * 2.0 - 1.0) * range * amt; );
+
+function tol_pair(r_ctr, r_spl, range, amt) instance(tolA, tolB) local(sgn, hsp, cmn) (
+  sgn = r_spl * 2.0 - 1.0;
+  hsp = (0.5 + 0.5 * abs(sgn)) * range * amt;
+  cmn = (r_ctr * 2.0 - 1.0) * (range * amt - hsp);
+  sgn >= 0.0 ? ( tolA = 1.0 + cmn + hsp;  tolB = 1.0 + cmn - hsp; )
+             : ( tolA = 1.0 + cmn - hsp;  tolB = 1.0 + cmn + hsp; );
+  tolA;
+);
+
+function chid_next() (
+  _global.tdsuite_chid_ctr = (max(0.0, floor(_global.tdsuite_chid_ctr)) % 128) + 1;
+  _global.tdsuite_chid_ctr;
+);
+function chid_seen(id) (
+  _global.tdsuite_chid_ctr = max(floor(_global.tdsuite_chid_ctr), id);
+);

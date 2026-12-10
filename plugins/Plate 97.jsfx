@@ -1,0 +1,215 @@
+desc:Plate 97
+Version: 0.1.0
+author: Théo Delecour
+tags: reverb plate
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Plate 97.md
+about:
+  Plate 97 -- plate reverb based on a classic 1997 algorithm
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Plate 97.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_sat.jsfx-inc
+import lib/lib_alive.jsfx-inc
+import lib/lib_reverb.jsfx-inc
+
+slider1:mix_pct=100<0,100,1>Mix (%)
+slider2:predelay_ms=0<0,200,0.1:log>Pre-delay (ms)
+
+slider11:decay_s=2.0<0.8,12,0.05:log>Decay (s)
+slider12:diffusion_pct=80<0,100,1>Diffusion (%)
+slider13:damp_pct=30<0,100,1>Damping (%)
+
+slider21:hpf_hz=90<20,1000,1:log>HPF (Hz)
+slider22:lpf_hz=16000<1000,20000,10:log>LPF (Hz)
+
+slider31:analog_pct=0<0,100,1>Analog (%)
+slider32:chan_id=0<0,128,1>Channel ID (0 = auto)
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+
+ext_tail_size = -1;
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+SAT_DRIVE = 3.6;
+WET_TRIM  = 0.6225;
+
+LVL_HZ    = 500.0;
+
+TOL_SIZE  = 0.01;
+DRIFT_AMT = 0.005;
+HEADROOM  = 1.025;
+MOD_DEPTH = 8.0;
+MOD_HZ    = 1.0;
+
+(srate != last_sr) ? (
+  scale = srate / 29761.0;
+
+  fm = 0;
+  pd_max = ceil(0.2 * srate) + 2;
+  predelay.dl_setbuf(fm, pd_max);  fm += pd_max;
+
+  n = ceil(142*scale*HEADROOM)+2;  di1.ap_setbuf(fm, n); fm += n;
+  n = ceil(107*scale*HEADROOM)+2;  di2.ap_setbuf(fm, n); fm += n;
+  n = ceil(379*scale*HEADROOM)+2;  di3.ap_setbuf(fm, n); fm += n;
+  n = ceil(277*scale*HEADROOM)+2;  di4.ap_setbuf(fm, n); fm += n;
+
+  n = ceil((672*HEADROOM+16)*scale)+2;  apm1.ap_setbuf(fm, n); fm += n;
+  n = ceil(4453*scale*HEADROOM)+2;      da.dl_setbuf(fm, n);   fm += n;
+  n = ceil(1800*scale*HEADROOM)+2;      ap5.ap_setbuf(fm, n);  fm += n;
+  n = ceil(3720*scale*HEADROOM)+2;      db.dl_setbuf(fm, n);   fm += n;
+
+  n = ceil((908*HEADROOM+16)*scale)+2;  apm2.ap_setbuf(fm, n); fm += n;
+  n = ceil(4217*scale*HEADROOM)+2;      dc.dl_setbuf(fm, n);   fm += n;
+  n = ceil(2656*scale*HEADROOM)+2;      ap6.ap_setbuf(fm, n);  fm += n;
+  n = ceil(3163*scale*HEADROOM)+2;      dd.dl_setbuf(fm, n);   fm += n;
+
+  B_di1=142*scale; B_di2=107*scale; B_di3=379*scale; B_di4=277*scale;
+  B_apm1=672*scale; B_da=4453*scale; B_ap5=1800*scale; B_db=3720*scale;
+  B_apm2=908*scale; B_dc=4217*scale; B_ap6=2656*scale; B_dd=3163*scale;
+
+  TL1=266*scale;  TL2=2974*scale; TL3=1913*scale; TL4=1996*scale;
+  TL5=1990*scale; TL6=187*scale;  TL7=1066*scale;
+  TR1=353*scale;  TR2=3627*scale; TR3=1228*scale; TR4=2673*scale;
+  TR5=2111*scale; TR6=335*scale;  TR7=121*scale;
+
+  moddepth_s = MOD_DEPTH * scale;
+
+  tank_leftout=0; tank_rightout=0;
+
+  tankmod.lfoq_seed(0.0);
+  last_sr = srate;
+);
+
+mixSm.sm_set();    decaySm.sm_set(10);  dampSm.sm_set(10);  pdSm.sm_set(8);
+satSm.sm_set(10);  driftLsm.sm_set(4);  driftRsm.sm_set(4);  wgSm.sm_set(10);
+
+DCB_HZ = 20.0;
+dcbL.onepole_set(DCB_HZ);  dcbR.onepole_set(DCB_HZ);
+
+driftLlfo.lfo_set(0.13);
+driftRlfo.lfo_set(0.17);
+
+tankmod.lfoq_set(MOD_HZ);
+
+@block
+
+DET_NORM = num_ch >= 2 ? 0.5 : 1.0;
+
+analog01 = min(1.0, max(0.0, analog_pct / 100.0));
+
+chan_id <= 0 ? ( chan_id = chid_next(); sliderchange(chan_id); ) : chid_seen(chan_id);
+id.rng_seed(chan_id);
+
+chan_id != drift_seeded_id ? (
+  driftLlfo.lfo_seed(0.113 * chan_id);
+  driftRlfo.lfo_seed(0.371 * chan_id + 0.5);
+  drift_seeded_id = chan_id;
+);
+L_apm1 = B_apm1 * tol_mul(id.rng(), TOL_SIZE, analog01);
+L_da   = B_da   * tol_mul(id.rng(), TOL_SIZE, analog01);
+L_ap5  = B_ap5  * tol_mul(id.rng(), TOL_SIZE, analog01);
+L_db   = B_db   * tol_mul(id.rng(), TOL_SIZE, analog01);
+L_apm2 = B_apm2 * tol_mul(id.rng(), TOL_SIZE, analog01);
+L_dc   = B_dc   * tol_mul(id.rng(), TOL_SIZE, analog01);
+
+L_ap6  = B_ap6  * tol_mul(id.rng(), TOL_SIZE, analog01);
+L_dd   = B_dd   * tol_mul(id.rng(), TOL_SIZE, analog01);
+
+df = diffusion_pct / 100.0;
+idiff1 = 0.40 + 0.35*df;
+idiff2 = 0.35 + 0.275*df;
+ddiff1 = 0.40 + 0.30*df;
+ddiff2 = min(0.5, 0.25 + 0.30*df);
+
+di1.ap_set(B_di1, idiff1);  di2.ap_set(B_di2, idiff1);
+di3.ap_set(B_di3, idiff2);  di4.ap_set(B_di4, idiff2);
+
+mix_t   = mix_pct / 100.0;
+pd_t    = max(1.0, predelay_ms*0.001*srate);
+
+t60b    = decay_s - 0.1914;
+u60     = 0.99285 / (t60b + sqrt(t60b*t60b - 0.1032067575));
+decay_t = 10.0 ^ (-u60);
+
+damp_t  = 1.0 - ( (0.9*(damp_pct/100.0)) ^ (44100.0/srate) );
+sat_t   = SAT_DRIVE * analog01;
+
+pw_     = 2.0 * $pi * min(LVL_HZ, srate * 0.45) / srate;
+rvr_    = 1.0 - (1.0 - damp_t) * cos(pw_);
+rvi_    =       (1.0 - damp_t) * sin(pw_);
+rvmag2  = damp_t * damp_t / (rvr_ * rvr_ + rvi_ * rvi_);
+tlobe2  = rvmag2 * decay_t ^ 4.0;
+wgain_t = WET_TRIM * rvnorm(tlobe2, 1.0);
+
+inLPF.onepole_set(min(lpf_hz, srate * 0.45));
+inHPF.onepole_set(hpf_hz);
+
+driftL_t = DRIFT_AMT * analog01 * driftLlfo.lfo_tick();
+driftR_t = DRIFT_AMT * analog01 * driftRlfo.lfo_tick();
+
+@sample
+
+mono = (spl0 + spl1) * DET_NORM;
+predelay.dl_write(mono);
+
+pd = pdSm.sm(pd_t);
+x = predelay.dl_read(pd);
+inHPF.onepole_tick(x);  x = inHPF.hp;
+x = inLPF.onepole_tick(x);
+x = di1.ap_tick(x); x = di2.ap_tick(x); x = di3.ap_tick(x); x = di4.ap_tick(x);
+tankin = x;
+
+dcy = decaySm.sm(decay_t);
+dk  = dampSm.sm(damp_t);
+sd  = satSm.sm(sat_t);
+mL  = 1.0 + driftLsm.sm(driftL_t);
+mR  = 1.0 + driftRsm.sm(driftR_t);
+
+leftin  = tank_rightout + tankin;
+rightin = tank_leftout  + tankin;
+
+tankmod.lfoq_tick();
+
+a = apm1.ap_tick_at(leftin, L_apm1*mL + moddepth_s*tankmod.q90, -ddiff1);
+da.dl_write(a);  a = da.dl_read(L_da*mL);
+a = dampL.rvlp(a, dk);
+
+nlL = sat_shape(a, sd, 0.0) - a;
+dcbL.onepole_tick(nlL);
+a = a + dcbL.hp;
+a = a * dcy;
+a = ap5.ap_tick_at(a, L_ap5*mL, ddiff2);
+db.dl_write(a);
+tank_leftout = db.dl_read(L_db*mL) * dcy;
+
+b = apm2.ap_tick_at(rightin, L_apm2*mR + moddepth_s*tankmod.q0, -ddiff1);
+dc.dl_write(b);  b = dc.dl_read(L_dc*mR);
+b = dampR.rvlp(b, dk);
+nlR = sat_shape(b, sd, 0.0) - b;
+dcbR.onepole_tick(nlR);
+b = b + dcbR.hp;
+b = b * dcy;
+b = ap6.ap_tick_at(b, L_ap6*mR, ddiff2);
+dd.dl_write(b);
+tank_rightout = dd.dl_read(L_dd*mR) * dcy;
+
+wg = wgSm.sm(wgain_t);
+yl = wg * ( dc.dl_read(TL1) + dc.dl_read(TL2) - ap6.ap_tap(TL3) + dd.dl_read(TL4)
+          - da.dl_read(TL5) - ap5.ap_tap(TL6) - db.dl_read(TL7) );
+yr = wg * ( da.dl_read(TR1) + da.dl_read(TR2) - ap5.ap_tap(TR3) + db.dl_read(TR4)
+          - dc.dl_read(TR5) - ap6.ap_tap(TR6) - dd.dl_read(TR7) );
+
+m = mixSm.sm(mix_t);
+spl0 = spl0 * (1.0 - m) + yl * m;
+spl1 = spl1 * (1.0 - m) + yr * m;

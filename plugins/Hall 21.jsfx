@@ -1,0 +1,200 @@
+desc:Hall 21
+Version: 0.1.0
+author: Théo Delecour
+tags: reverb hall room
+NoIndex: true
+link: https://github.com/theodcr/theorcd-jsfx
+link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Hall 21.md
+about:
+  Hall 21 -- hall/room reverb based on a 2021 simple algorithm
+  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Hall 21.md
+  Released under GPLv3.
+
+import lib/lib_core.jsfx-inc
+import lib/lib_filters.jsfx-inc
+import lib/lib_sat.jsfx-inc
+import lib/lib_alive.jsfx-inc
+import lib/lib_reverb.jsfx-inc
+
+slider1:mix_pct=100<0,100,1>Mix (%)
+slider2:predelay_ms=0<0,200,0.1:log>Pre-delay (ms)
+
+slider11:size_ms=60<20,200,1:log>Size (ms)
+slider12:decay_s=2.0<0.3,15,0.01:log>Decay (s)
+slider13:diffusion_pct=80<0,100,1>Diffusion (%)
+slider14:damp_pct=40<0,100,1>Damping (%)
+slider15:er_pct=35<0,100,1>Early reflections (%)
+
+slider21:hpf_hz=60<20,1000,1:log>HPF (Hz)
+slider22:lpf_hz=8000<1000,20000,10:log>LPF (Hz)
+
+slider31:analog_pct=0<0,100,1>Analog (%)
+slider32:chan_id=0<0,128,1>Channel ID (0 = auto)
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+lib_init();
+
+ext_tail_size = -1;
+
+NCH        = 8;
+STEPS      = 4;
+NSTEP      = STEPS * NCH;
+SIZE_MAX_MS = 200.0;
+PD_MAX_MS  = 200.0;
+DIFF_HALVES = 1;
+
+PHI_O      = 0.60;
+CAL_HZ     = 1000.0;
+DAMP_HZ    = 1800.0;
+DAMP_KMAX  = 3.0;
+LC_HZ      = 80.0;
+LC_KAPPA   = 0.15;
+WET_TRIM   = 2.2994;
+
+ER_TRIM    = 2.9768;
+
+SAT_DRIVE  = 2.0;
+TOL_DIFF   = 0.03;
+TOL_FC     = 0.005;
+TOL_DRIVE  = 0.06;
+DRIFT_DAMP = 0.01;
+DRIFT_SPAN = 0.003;
+DRIFT_HZ   = 0.11;
+DLEN_MIN   = 2.0;
+
+(srate != last_sr) ? (
+  msmp     = srate * 0.001;
+  base_max = SIZE_MAX_MS * msmp;
+
+  freemem = 0;
+
+  bus   = freemem;  freemem += NCH;
+  wetv  = freemem;  freemem += NCH;
+
+  phiv  = freemem;  freemem += NCH;
+  dcoef = freemem;  freemem += NSTEP;
+  dlenv = freemem;  freemem += NSTEP;
+  polv  = freemem;  freemem += NSTEP;
+  dbl   = freemem;  freemem += STEPS;
+
+  dfs_frac(phiv, NCH, PHI_O);
+  PHI_TOP = phiv[NCH - 1];
+
+  ihead = (1.0 + TOL_DIFF) * (1.0 + DRIFT_SPAN);
+  istep = 0;
+  loop(STEPS,
+    ishf = DIFF_HALVES ? 2.0 ^ (istep + 1) : 2.0 ^ (STEPS - istep);
+    dbl[istep] = ceil(base_max / ishf * PHI_TOP * ihead) + 6;
+    istep += 1;
+  );
+  dif.dfs_setbuf(freemem, dbl);  freemem += dif.dsz;
+
+  fdn.fdn_setbuf(freemem, NCH, fdn_len_max(base_max, 2.0, NCH));  freemem += fdn.fsz;
+
+  ipd = ceil(PD_MAX_MS * msmp) + 6;
+  pdL.dl_setbuf(freemem, ipd);  freemem += ipd;
+  pdR.dl_setbuf(freemem, ipd);  freemem += ipd;
+
+  dfs_pol(polv);
+
+  last_sr = srate;
+);
+
+mixsm.sm_set();    pdsm.sm_set(8);    ersm.sm_set(10);   wgsm.sm_set(10);
+dspsm.sm_set(10);  sdLsm.sm_set(10);  sdRsm.sm_set(10);
+fdn.fdn_set_smooth(10);
+
+driftD.lfo_set(DRIFT_HZ);
+driftS.lfo_set(lfo_hz_b(DRIFT_HZ));
+
+@slider
+analog01 = min(1.0, max(0.0, analog_pct / 100.0));
+
+chan_id <= 0 ? ( chan_id = chid_next(); sliderchange(chan_id); ) : chid_seen(chan_id);
+id.rng_seed(chan_id);
+
+chan_id != drift_seeded_id ? (
+  driftD.lfo_seed(0.137 * chan_id);
+  driftS.lfo_seed(0.419 * chan_id + 0.5);
+  drift_seeded_id = chan_id;
+);
+
+ks = 0;
+loop(STEPS,
+  kshf = DIFF_HALVES ? 2.0 ^ (ks + 1) : 2.0 ^ (STEPS - ks);
+  kc = 0;
+  loop(NCH,
+    dcoef[ks * NCH + kc] = phiv[kc] / kshf * tol_mul(id.rng(), TOL_DIFF, analog01);
+    kc += 1;
+  );
+  ks += 1;
+);
+
+tfc.tol_pair(id.rng(), id.rng(), TOL_FC,    analog01);
+tdr.tol_pair(id.rng(), id.rng(), TOL_DRIVE, analog01);
+
+mix_t = mix_pct / 100.0;
+er_t  = ER_TRIM * er_pct / 100.0;
+sdL_t = SAT_DRIVE * analog01 * tdr.tolA;
+sdR_t = SAT_DRIVE * analog01 * tdr.tolB;
+
+@block
+
+mono_l = num_ch >= 2 ? 0.0 : 1.0;
+mono_r = 1.0 - mono_l;
+
+msmp = srate * 0.001;
+nyq  = srate * 0.45;
+
+dmp_hz  = DAMP_HZ * (1.0 + DRIFT_DAMP * analog01 * driftD.lfo_tick());
+span_m  = 1.0 + DRIFT_SPAN * analog01 * driftS.lfo_tick();
+
+base = size_ms * msmp;
+
+dspan_t = base * span_m * (diffusion_pct / 100.0);
+
+fdn.fdn_set_len(base, 2.0);
+
+kap = DAMP_KMAX * (damp_pct / 100.0);
+fdn.fdn_set_decay(decay_s, dmp_hz, kap, LC_HZ, LC_KAPPA, CAL_HZ);
+
+wgain_t = WET_TRIM * fdn.norm;
+
+pd_t = max(DLEN_MIN, predelay_ms * msmp);
+hpL.onepole_set(min(hpf_hz, nyq));
+hpR.onepole_set(min(hpf_hz, nyq));
+lpL.onepole_set(min(lpf_hz * tfc.tolA, nyq));
+lpR.onepole_set(min(lpf_hz * tfc.tolB, nyq));
+
+@sample
+
+xl = sat_shape(spl0, sdLsm.sm(sdL_t), 0.0);
+xr = sat_shape(spl0 * mono_l + spl1 * mono_r, sdRsm.sm(sdR_t), 0.0);
+hpL.onepole_tick(xl);  xl = lpL.onepole_tick(hpL.hp);
+hpR.onepole_tick(xr);  xr = lpR.onepole_tick(hpR.hp);
+pdL.dl_write(xl);      pdR.dl_write(xr);
+pd = pdsm.sm(pd_t);
+xl = pdL.dl_read_c(pd);
+xr = pdR.dl_read_c(pd);
+
+mtx_ramp(dlenv, dcoef, dspsm.sm(dspan_t), NSTEP, DLEN_MIN);
+
+mtx_up2(bus, NCH, xl, xr);
+dif.dfs_tick(bus, dlenv, polv);
+
+fdn.fdn_tick(bus, wetv);
+
+dmw.mtx_down2(wetv, NCH);
+dme.mtx_down2(bus, NCH);
+wg  = wgsm.sm(wgain_t);
+erg = ersm.sm(er_t);
+m   = mixsm.sm(mix_t);
+wgl = dmw.outL * wg + dme.outL * erg;
+wgr = dmw.outR * wg + dme.outR * erg;
+spl0 = spl0 * (1.0 - m) + wgl * m;
+spl1 = spl1 * (1.0 - m) + wgr * m;

@@ -1,0 +1,367 @@
+// lib_filters.jsfx-inc -- part of TheoRCD JSFX, by Théo Delecour.
+// https://github.com/theodcr/theorcd-jsfx -- released under GPLv3.
+// NoIndex: true
+@init
+
+function onepole_set(fc) instance(G) local(pw) (
+  pw = tan($pi * min(fc, srate * 0.45) / srate);
+  G  = pw / (1.0 + pw);
+);
+
+function onepole_tick(x) instance(G, s, lp, hp) local(v) (
+  v  = (x - s) * G;
+  lp = v + s;
+  s  = lp + v + DENORM;
+  hp = x - lp;
+  lp;
+);
+
+function onepole_resp(w) instance(G, rlp, ilp, rhp, ihp)
+  local(cw, sw, pol, nr, ni, dr, di, den) (
+  cw = cos(w); sw = sin(w);
+  nr  = G * (1.0 + cw);   ni = G * -sw;
+  pol = 1.0 - 2.0 * G;
+  dr  = 1.0 - pol * cw;   di = pol * sw;
+  den = dr * dr + di * di;
+  rlp = (nr * dr + ni * di) / den;
+  ilp = (ni * dr - nr * di) / den;
+  rhp = 1.0 - rlp;
+  ihp = -ilp;
+);
+
+function tilt_set(fc, gdb) instance(b0, b1, a1) local(glin, pw, nrm) (
+  glin = 10.0 ^ (gdb / 20.0);
+  pw   = tan($pi * min(fc, srate * 0.45) / srate);
+  nrm  = 1.0 / (1.0 + pw * glin);
+  b0   = (glin + pw)       * nrm;
+  b1   = (pw - glin)       * nrm;
+  a1   = (pw * glin - 1.0) * nrm;
+);
+
+function tilt_tick(x) instance(b0, b1, a1, x1, y1) local(y) (
+  y  = b0 * x + b1 * x1 - a1 * y1 + DENORM;
+  x1 = x;
+  y1 = y;
+  y;
+);
+
+function tilt_resp(w) instance(b0, b1, a1, rtl, itl)
+  local(cw, sw, nr, ni, dr, di, den) (
+  cw = cos(w); sw = sin(w);
+  nr = b0 + b1 * cw;   ni = -b1 * sw;
+  dr = 1.0 + a1 * cw;  di = -a1 * sw;
+  den = dr * dr + di * di;
+  rtl = (nr * dr + ni * di) / den;
+  itl = (ni * dr - nr * di) / den;
+);
+
+function fos_tick(x, zero, pole) instance(x1, y1) local(y) (
+  y  = x - zero * x1 + pole * y1;
+  x1 = x;
+  y1 = abs(y) < DENORM ? 0.0 : y;
+  y1;
+);
+
+function svf_set(fc, Q) instance(g, k, a1, a2, a3) (
+  g  = tan($pi * min(fc, srate * 0.45) / srate);
+  k  = 1.0 / Q;
+  a1 = 1.0 / (1.0 + g * (g + k));
+  a2 = g * a1;
+  a3 = g * a2;
+);
+
+function svf_setQ(Q) instance(g, k, a1, a2, a3) (
+  k  = 1.0 / Q;
+  a1 = 1.0 / (1.0 + g * (g + k));
+  a2 = g * a1;
+  a3 = g * a2;
+);
+
+function svf_tick(v0)
+  instance(g, k, a1, a2, a3, ic1eq, ic2eq, lp, bp, hp, ap)
+  local(v1, v2, v3) (
+  v3 = v0 - ic2eq;
+  v1 = a1 * ic1eq + a2 * v3;
+  v2 = ic2eq + a2 * ic1eq + a3 * v3;
+  ic1eq = 2.0 * v1 - ic1eq + DENORM;
+  ic2eq = 2.0 * v2 - ic2eq + DENORM;
+  bp = v1;
+  lp = v2;
+  hp = v0 - k * v1 - v2;
+  ap = v0 - 2.0 * k * v1;
+  lp;
+);
+
+function svf_resp(w) instance(g, k, rlp, ilp, rbp, ibp, rhp, ihp, rap, iap)
+  local(tt, xx, x2, dr, di, den) (
+  tt  = tan(w * 0.5);
+  xx  = tt / g;
+  x2  = xx * xx;
+  dr  = 1.0 - x2;   di = k * xx;
+  den = dr * dr + di * di;
+  rlp =  dr / den;              ilp = -di / den;
+  rbp =  xx * di / den;         ibp =  xx * dr / den;
+  rhp = -x2 * dr / den;         ihp =  x2 * di / den;
+  rap = (dr * dr - di * di) / den;   iap = -2.0 * dr * di / den;
+);
+
+function bq(x) instance(b0, b1, b2, a1, a2, z1, z2) local(y) (
+  y  = b0 * x + z1;
+  z1 = b1 * x - a1 * y + z2;
+  z2 = b2 * x - a2 * y;
+  z2 = abs(z2) < DENORM ? 0.0 : z2;
+  y;
+);
+
+function bq_setLoShelf(fc, gdb)
+  instance(b0, b1, b2, a1, a2)
+  local(aa, w0, cw, sw, alp, sqa, a0i, tb0, tb1, tb2, ta1, ta2) (
+  aa  = 10.0 ^ (gdb / 40.0);
+  w0  = 2.0 * $pi * fc / srate;
+  cw  = cos(w0); sw = sin(w0);
+  alp = sw * 0.5 * sqrt(2.0);
+  sqa = 2.0 * sqrt(aa) * alp;
+  tb0 =        aa * ((aa + 1.0) - (aa - 1.0) * cw + sqa);
+  tb1 =  2.0 * aa * ((aa - 1.0) - (aa + 1.0) * cw);
+  tb2 =        aa * ((aa + 1.0) - (aa - 1.0) * cw - sqa);
+  a0i =             (aa + 1.0) + (aa - 1.0) * cw + sqa;
+  ta1 = -2.0 *     ((aa - 1.0) + (aa + 1.0) * cw);
+  ta2 =             (aa + 1.0) + (aa - 1.0) * cw - sqa;
+  b0 = tb0 / a0i; b1 = tb1 / a0i; b2 = tb2 / a0i; a1 = ta1 / a0i; a2 = ta2 / a0i;
+);
+
+function bq_setHiShelf(fc, gdb)
+  instance(b0, b1, b2, a1, a2)
+  local(aa, w0, cw, sw, alp, sqa, a0i, tb0, tb1, tb2, ta1, ta2) (
+  aa  = 10.0 ^ (gdb / 40.0);
+  w0  = 2.0 * $pi * fc / srate;
+  cw  = cos(w0); sw = sin(w0);
+  alp = sw * 0.5 * sqrt(2.0);
+  sqa = 2.0 * sqrt(aa) * alp;
+  tb0 =        aa * ((aa + 1.0) + (aa - 1.0) * cw + sqa);
+  tb1 = -2.0 * aa * ((aa - 1.0) + (aa + 1.0) * cw);
+  tb2 =        aa * ((aa + 1.0) + (aa - 1.0) * cw - sqa);
+  a0i =             (aa + 1.0) - (aa - 1.0) * cw + sqa;
+  ta1 =  2.0 *     ((aa - 1.0) - (aa + 1.0) * cw);
+  ta2 =             (aa + 1.0) - (aa - 1.0) * cw - sqa;
+  b0 = tb0 / a0i; b1 = tb1 / a0i; b2 = tb2 / a0i; a1 = ta1 / a0i; a2 = ta2 / a0i;
+);
+
+function bq_setPeak(fc, Q, gdb)
+  instance(b0, b1, b2, a1, a2)
+  local(aa, w0, cw, sw, alp, a0i, tb0, tb1, tb2, ta1, ta2) (
+  aa  = 10.0 ^ (gdb / 40.0);
+  w0  = 2.0 * $pi * fc / srate;
+  cw  = cos(w0); sw = sin(w0);
+  alp = sw / (2.0 * max(Q, 0.0001));
+  tb0 = 1.0 + alp * aa;
+  tb1 = -2.0 * cw;
+  tb2 = 1.0 - alp * aa;
+  a0i = 1.0 + alp / aa;
+  ta1 = -2.0 * cw;
+  ta2 = 1.0 - alp / aa;
+  b0 = tb0 / a0i; b1 = tb1 / a0i; b2 = tb2 / a0i; a1 = ta1 / a0i; a2 = ta2 / a0i;
+);
+
+function bq_setInverseOf(b0s, b1s, b2s, a1s, a2s)
+  instance(b0, b1, b2, a1, a2) local(inv) (
+  inv = 1.0 / b0s;
+  b0 = inv;
+  b1 = a1s * inv;
+  b2 = a2s * inv;
+  a1 = b1s * inv;
+  a2 = b2s * inv;
+);
+
+function bq_setOnePlusInvOf(b0s, b1s, b2s, a1s, a2s, g)
+  instance(b0, b1, b2, a1, a2) local(inv) (
+  inv = 1.0 / (1.0 + b0s);
+  b0 = g * inv;
+  b1 = g * a1s * inv;
+  b2 = g * a2s * inv;
+  a1 = (a1s + b1s) * inv;
+  a2 = (a2s + b2s) * inv;
+);
+
+function bq_setMZ2(fz1, fz2, fp1, fp2)
+  instance(b0, b1, b2, a1, a2) local(qa, qb, ra, rb, kdc) (
+  qa  = exp(-2.0 * $pi * fz1 / srate);  qb = exp(-2.0 * $pi * fz2 / srate);
+  ra  = exp(-2.0 * $pi * fp1 / srate);  rb = exp(-2.0 * $pi * fp2 / srate);
+  kdc = (1.0 - ra) * (1.0 - rb) / ((1.0 - qa) * (1.0 - qb));
+  b0  = kdc;
+  b1  = -kdc * (qa + qb);
+  b2  = kdc * qa * qb;
+  a1  = -(ra + rb);
+  a2  = ra * rb;
+);
+
+function bq_setPadeAP(t_s)
+  instance(b0, b1, b2, a1, a2) local(w0, rad) (
+  w0  = sqrt(12.0) / t_s;
+  rad = exp(-w0 * sqrt(3.0) * 0.5 / srate);
+  a1  = -2.0 * rad * cos(w0 * 0.5 / srate);
+  a2  = rad * rad;
+  b0  = a2;
+  b1  = a1;
+  b2  = 1.0;
+);
+
+function bq_setMatchedLP1(fc)
+  instance(b0, b1, b2, a1, a2) local(pw, rn, hn, sm1, dif) (
+  pw  = exp(-2.0 * $pi * fc / srate);
+  rn  = (srate * 0.5) / fc;
+  hn  = 1.0 / sqrt(1.0 + rn * rn);
+  sm1 = 1.0 - pw;
+  dif = 1.0 + pw;
+  b0  = (sm1 + dif * hn) * 0.5;
+  b1  = (sm1 - dif * hn) * 0.5;
+  b2  = 0.0;
+  a1  = -pw;
+  a2  = 0.0;
+);
+
+function bq_setMatchedLP(fc, Q)
+  instance(b0, b1, b2, a1, a2)
+  local(w0, zt, ex, rt, dd1, ddn, uu, vv, rn, hn, fm, wm, sn, adn, dsq, rm, hm,
+        tgt, den, aa, hlf, dsc, rr) (
+  w0 = 2.0 * $pi * fc / srate;
+  zt = 1.0 / (2.0 * max(Q, 0.0001));
+  ex = exp(-zt * w0);
+  zt <= 1.0 ? (
+    rt = sqrt(1.0 - zt * zt);
+    a1 = -2.0 * ex * cos(rt * w0);
+  ) : (
+    rt = sqrt(zt * zt - 1.0) * w0;
+    a1 = -2.0 * ex * 0.5 * (exp(rt) + exp(-rt));
+  );
+  a2  = ex * ex;
+  dd1 = 1.0 + a1 + a2;
+  ddn = 1.0 - a1 + a2;
+  rn  = (srate * 0.5) / fc;
+  hn  = 1.0 / sqrt((1.0 - rn * rn) * (1.0 - rn * rn) + (rn / max(Q, 0.0001))
+                                                     * (rn / max(Q, 0.0001)));
+  uu  = dd1;
+  vv  = ddn * hn;
+  fm  = min(fc, srate * 0.35);
+  wm  = 2.0 * $pi * fm / srate;
+  sn  = sin(wm * 0.5) * sin(wm * 0.5);
+  adn = 16.0 * a2;
+  dsq = dd1 * dd1 - (dd1 * dd1 - ddn * ddn + adn) * sn + adn * sn * sn;
+  rm  = fm / fc;
+  hm  = 1.0 / sqrt((1.0 - rm * rm) * (1.0 - rm * rm) + (rm / max(Q, 0.0001))
+                                                     * (rm / max(Q, 0.0001)));
+  tgt = hm * hm * dsq;
+  den = sn * sn - sn;
+
+  aa  = abs(den) < 1.0 * 10^-9 ? 0.0
+                               : (tgt - uu * uu + (uu * uu - vv * vv) * sn) / den;
+  hlf = (uu + vv) * 0.5;
+  dsc = hlf * hlf - aa * 0.25;
+  dsc < 0.0 ? dsc = 0.0;
+  rr  = sqrt(dsc);
+  b0  = (hlf + rr) * 0.5;
+  b1  = (uu - vv) * 0.5;
+  b2  = (hlf - rr) * 0.5;
+);
+
+function bq_resp(w) instance(b0, b1, b2, a1, a2, rbq, ibq)
+  local(c1, s1, c2, s2, nr, ni, dr, di, den) (
+  c1 = cos(w);       s1 = sin(w);
+  c2 = cos(2.0 * w); s2 = sin(2.0 * w);
+  nr = b0 + b1 * c1 + b2 * c2;   ni = -(b1 * s1 + b2 * s2);
+  dr = 1.0 + a1 * c1 + a2 * c2;  di = -(a1 * s1 + a2 * s2);
+  den = dr * dr + di * di;
+  rbq = (nr * dr + ni * di) / den;
+  ibq = (ni * dr - nr * di) / den;
+);
+
+function dlx_lerp(buf, sz, rp) local(i0, i1, frac) (
+  rp < 0 ? rp += sz;
+  i0   = floor(rp);
+  frac = rp - i0;
+  i1   = i0 + 1;
+  i1 >= sz ? i1 -= sz;
+  buf[i0] * (1.0 - frac) + buf[i1] * frac;
+);
+
+function dlx_cubic(buf, sz, rp)
+  local(i0, ib, i1, i2, fr, ym, y0, y1, y2, c1, c2, c3) (
+  rp < 0 ? rp += sz;
+  i0 = floor(rp);
+  fr = rp - i0;
+  ib = i0 - 1; ib <  0  ? ib += sz;
+  i1 = i0 + 1; i1 >= sz ? i1 -= sz;
+  i2 = i1 + 1; i2 >= sz ? i2 -= sz;
+  ym = buf[ib]; y0 = buf[i0]; y1 = buf[i1]; y2 = buf[i2];
+  c1 = 0.5 * (y1 - ym);
+  c2 = ym - 2.5 * y0 + 2.0 * y1 - 0.5 * y2;
+  c3 = 0.5 * (y2 - ym) + 1.5 * (y0 - y1);
+  ((c3 * fr + c2) * fr + c1) * fr + y0;
+);
+
+function dlx_lag6(buf, sz, rp)
+  local(i0, ia, ib, i1, i2, i3, fr, sa, sb, s0, s1, s2, s3, c1, c2, c3, c4, c5) (
+  rp < 0 ? rp += sz;
+  i0 = floor(rp);
+  fr = rp - i0;
+  ia = i0 - 2; ia <  0  ? ia += sz;
+  ib = i0 - 1; ib <  0  ? ib += sz;
+  i1 = i0 + 1; i1 >= sz ? i1 -= sz;
+  i2 = i1 + 1; i2 >= sz ? i2 -= sz;
+  i3 = i2 + 1; i3 >= sz ? i3 -= sz;
+  sa = buf[ia];  sb = buf[ib];  s0 = buf[i0];
+  s1 = buf[i1];  s2 = buf[i2];  s3 = buf[i3];
+
+  c1 = ( 3.0*sa - 30.0*sb - 20.0*s0 + 60.0*s1 - 15.0*s2 +  2.0*s3) * (1.0/60.0);
+  c2 = (-1.0*sa + 16.0*sb - 30.0*s0 + 16.0*s1 -  1.0*s2          ) * (1.0/24.0);
+  c3 = (-1.0*sa -  1.0*sb + 10.0*s0 - 14.0*s1 +  7.0*s2 -  1.0*s3) * (1.0/24.0);
+  c4 = ( 1.0*sa -  4.0*sb +  6.0*s0 -  4.0*s1 +  1.0*s2          ) * (1.0/24.0);
+  c5 = (-1.0*sa +  5.0*sb - 10.0*s0 + 10.0*s1 -  5.0*s2 +  1.0*s3) * (1.0/120.0);
+  ((((c5 * fr + c4) * fr + c3) * fr + c2) * fr + c1) * fr + s0;
+);
+
+function dl_setbuf(base, len) instance(buf, sz, wr) (
+  buf = base;
+  sz  = len;
+  wr  = 0;
+  memset(base, 0.0, len);
+);
+
+function dl_write(x) instance(buf, sz, wr) (
+  buf[wr] = x;
+  wr += 1;
+  wr >= sz ? wr = 0;
+);
+
+function dl_rpos(d) instance(wr) ( wr - 1.0 - d; );
+
+function dl_read(d) instance(buf, sz) ( dlx_lerp(buf, sz, this.dl_rpos(d)); );
+
+function dl_read_c(d) instance(buf, sz) ( dlx_cubic(buf, sz, this.dl_rpos(d)); );
+
+function dl_read_l6(d) instance(buf, sz) ( dlx_lag6(buf, sz, this.dl_rpos(d)); );
+
+function psh_setbuf(base, len) ( this.dl.dl_setbuf(base, len); );
+
+function psh_set(win_samp, fade_samp) instance(wlen, fade) (
+  wlen = win_samp;
+  fade = fade_samp;
+);
+
+function psh_tick(x, dmin, pos01, inc)
+  instance(wlen, fade, dlo, dhi, glo, ghi)
+  local(xfp, th) (
+  this.dl.dl_write(x);
+  dlo = dmin + pos01 * wlen;
+  dhi = dlo + wlen;
+  xfp = inc * fade;
+  pos01 < xfp ? (
+    th  = 1.5707963267948966 * pos01 / xfp;
+    glo = sin(th);  ghi = cos(th);
+    glo * this.dl.dl_read_l6(dlo) + ghi * this.dl.dl_read_l6(dhi);
+  ) : (
+
+    glo = 1.0;  ghi = 0.0;
+    this.dl.dl_read_l6(dlo);
+  );
+);
