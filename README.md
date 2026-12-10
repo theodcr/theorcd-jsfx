@@ -8,6 +8,10 @@ Disclaimer: AI was used to implement parts of the DSP code. All plugins are desi
 
 Support this project by donating via [PayPal](https://www.paypal.com/donate/?hosted_button_id=EC9NVHHPNK2GJ) or [Buy Me a Coffee](https://buymeacoffee.com/theorcd).
 
+## Installation instructions
+
+The full suite is available in `ReaperPkg` format in the [releases](https://github.com/theodcr/theorcd-jsfx/releases) page. Just drag and drop the .ReaperPkg file into REAPER to install all the plugins into your local REAPER data.
+
 ## Suite philosophy
 
 I developed this suite of JSFX plugins to cover most of my mixing and mastering needs. I designed these plugins so they take their place naturally in my workflow and tested them on real projects.
