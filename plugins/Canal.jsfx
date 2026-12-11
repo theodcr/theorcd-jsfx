@@ -1,13 +1,13 @@
-desc:Canal
-Version: 0.1.0
+desc:Canal (TheoRCD)
+Version: 0.1.1
 author: Théo Delecour
 tags: saturation console preamp eq channel
 NoIndex: true
 link: https://github.com/theodcr/theorcd-jsfx
-link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Canal.md
+link: Documentation https://github.com/theodcr/theorcd-jsfx#readme
 about:
   Canal -- analog channel preamp: filters, tilt EQ, drive and slew
-  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Canal.md
+  Part of TheoRCD-JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx#readme
   Released under GPLv3.
 
 import lib/lib_core.jsfx-inc

@@ -1,13 +1,13 @@
-desc:En Largeur
-Version: 0.1.0
+desc:En Largeur (TheoRCD)
+Version: 0.1.1
 author: Théo Delecour
 tags: stereo widener mid-side utility
 NoIndex: true
 link: https://github.com/theodcr/theorcd-jsfx
-link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/En Largeur.md
+link: Documentation https://github.com/theodcr/theorcd-jsfx#readme
 about:
   En Largeur -- mono-safe stereo widener
-  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/En Largeur.md
+  Part of TheoRCD-JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx#readme
   Released under GPLv3.
 
 import lib/lib_core.jsfx-inc

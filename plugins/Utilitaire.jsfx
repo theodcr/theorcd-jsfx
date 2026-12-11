@@ -1,13 +1,13 @@
-desc:Utilitaire
-Version: 0.1.0
+desc:Utilitaire (TheoRCD)
+Version: 0.1.1
 author: Théo Delecour
 tags: stereo mid-side meter utility
 NoIndex: true
 link: https://github.com/theodcr/theorcd-jsfx
-link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Utilitaire.md
+link: Documentation https://github.com/theodcr/theorcd-jsfx#readme
 about:
   Utilitaire -- stereo and mid-side mixing utility and VU meter
-  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Utilitaire.md
+  Part of TheoRCD-JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx#readme
   Released under GPLv3.
 
 import lib/lib_core.jsfx-inc

@@ -1,13 +1,13 @@
-desc:Gâteries
-Version: 0.1.0
+desc:Gâteries (TheoRCD)
+Version: 0.1.1
 author: Théo Delecour
 tags: gate dynamics expander
 NoIndex: true
 link: https://github.com/theodcr/theorcd-jsfx
-link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Gâteries.md
+link: Documentation https://github.com/theodcr/theorcd-jsfx#readme
 about:
   Gâteries -- lookahead gate and downward expander
-  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Gâteries.md
+  Part of TheoRCD-JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx#readme
   Released under GPLv3.
 
 import lib/lib_core.jsfx-inc

@@ -1,13 +1,13 @@
-desc:Réel
-Version: 0.1.0
+desc:Réel (TheoRCD)
+Version: 0.1.1
 author: Théo Delecour
 tags: saturation tape distortion drive
 NoIndex: true
 link: https://github.com/theodcr/theorcd-jsfx
-link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Réel.md
+link: Documentation https://github.com/theodcr/theorcd-jsfx#readme
 about:
   Réel -- tape machine: hysteresis, head bump, high shelf, wow & flutter
-  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Réel.md
+  Part of TheoRCD-JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx#readme
   Released under GPLv3.
 
 import lib/lib_core.jsfx-inc

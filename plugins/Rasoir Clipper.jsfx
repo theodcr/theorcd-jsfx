@@ -1,13 +1,13 @@
-desc:Rasoir Clipper
-Version: 0.1.0
+desc:Rasoir Clipper (TheoRCD)
+Version: 0.1.1
 author: Théo Delecour
 tags: clipper limiter saturation bus
 NoIndex: true
 link: https://github.com/theodcr/theorcd-jsfx
-link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Rasoir Clipper.md
+link: Documentation https://github.com/theodcr/theorcd-jsfx#readme
 about:
   Rasoir Clipper -- soft bus clipper with a gentle knee
-  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Rasoir Clipper.md
+  Part of TheoRCD-JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx#readme
   Released under GPLv3.
 
 import lib/lib_core.jsfx-inc

@@ -1,5 +1,5 @@
-desc:TheoRCD JSFX
-Version: 0.1.0
+desc:TheoRCD-JSFX
+Version: 0.1.1
 author: Théo Delecour
 MetaPackage: true
 link: https://github.com/theodcr/theorcd-jsfx
@@ -8,6 +8,7 @@ about:
   Released under GPLv3.
 changelog:
   0.1.0 Initial public release.
+  0.1.1 Plugin names carry "(TheoRCD)"; documentation links point to the README.
 Provides:
   [effect] Ambience 21.jsfx
   [effect] Bus Express.jsfx

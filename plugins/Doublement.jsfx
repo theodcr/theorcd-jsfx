@@ -1,13 +1,13 @@
-desc:Doublement
-Version: 0.1.0
+desc:Doublement (TheoRCD)
+Version: 0.1.1
 author: Théo Delecour
 tags: doubler pitch delay
 NoIndex: true
 link: https://github.com/theodcr/theorcd-jsfx
-link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Doublement.md
+link: Documentation https://github.com/theodcr/theorcd-jsfx#readme
 about:
   Doublement -- micro pitch shifting and delay doubler effect
-  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Doublement.md
+  Part of TheoRCD-JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx#readme
   Released under GPLv3.
 
 import lib/lib_core.jsfx-inc

@@ -1,13 +1,13 @@
-desc:Palette de Saturation
-Version: 0.1.0
+desc:Palette de Saturation (TheoRCD)
+Version: 0.1.1
 author: Théo Delecour
 tags: saturation distortion drive eq
 NoIndex: true
 link: https://github.com/theodcr/theorcd-jsfx
-link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Palette de Saturation.md
+link: Documentation https://github.com/theodcr/theorcd-jsfx#readme
 about:
   Palette de Saturation -- tape/tube/transformer saturator with emphasis EQ
-  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Palette de Saturation.md
+  Part of TheoRCD-JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx#readme
   Released under GPLv3.
 
 import lib/lib_core.jsfx-inc

@@ -1,13 +1,13 @@
-desc:Le Mètre
-Version: 0.1.0
+desc:Le Mètre (TheoRCD)
+Version: 0.1.1
 author: Théo Delecour
 tags: meter loudness lufs spectrum analyzer utility
 NoIndex: true
 link: https://github.com/theodcr/theorcd-jsfx
-link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Le Mètre.md
+link: Documentation https://github.com/theodcr/theorcd-jsfx#readme
 about:
   Le Mètre -- loudness, dynamics, spectrum and stereo meter
-  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Le Mètre.md
+  Part of TheoRCD-JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx#readme
   Released under GPLv3.
 
 import lib/lib_core.jsfx-inc

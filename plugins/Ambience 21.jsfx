@@ -1,13 +1,13 @@
-desc:Ambience 21
-Version: 0.1.0
+desc:Ambience 21 (TheoRCD)
+Version: 0.1.1
 author: Théo Delecour
 tags: reverb room ambience
 NoIndex: true
 link: https://github.com/theodcr/theorcd-jsfx
-link: Documentation https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Ambience 21.md
+link: Documentation https://github.com/theodcr/theorcd-jsfx#readme
 about:
   Ambience 21 -- short room ambience reverb with five early-build colors
-  Part of TheoRCD JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx/blob/main/doc/Ambience 21.md
+  Part of TheoRCD-JSFX. Documentation: https://github.com/theodcr/theorcd-jsfx#readme
   Released under GPLv3.
 
 import lib/lib_core.jsfx-inc
