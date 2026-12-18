@@ -1,5 +1,5 @@
 desc:En Choeur (TheoRCD)
-Version: 0.1.1
+Version: 0.1.2
 author: Théo Delecour
 tags: chorus ensemble modulation bbd
 NoIndex: true
@@ -119,6 +119,7 @@ LP_DZ = 0.000000001;
 sagSm.sm_set(SAG_SM_HZ);
 
 seed_inited = 0;
+mx_c = -1.0;
 
 function dz01(v) ( v < AMT_EPS ? 0.0 : (v > 1.0 - AMT_EPS ? 1.0 : v) );
 
@@ -268,8 +269,13 @@ xt.xtalk_tick(wxL, wxR);
 wxL += (xt.outL - wxL) * anS;
 wxR += (xt.outR - wxR) * anS;
 
-spl0 = dry0 * (1.0 - mx) + wxL * mx;
-spl1 = dry1 * (1.0 - mx) + wxR * mx;
+mx !== mx_c ? (
+  mx_c = mx;
+  gDry = mx >= 1.0 ? 0.0 : cos(0.5 * $pi * mx);
+  gWet = sin(0.5 * $pi * mx);
+);
+spl0 = dry0 * gDry + wxL * gWet;
+spl1 = dry1 * gDry + wxR * gWet;
 
 uiTapL = tapL + ampLs * q_s;
 uiTapR = tapR - ampRs * q_s;

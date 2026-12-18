@@ -1,5 +1,5 @@
 desc:TheoRCD-JSFX
-Version: 0.1.1
+Version: 0.1.2
 author: Théo Delecour
 MetaPackage: true
 link: https://github.com/theodcr/theorcd-jsfx
@@ -7,8 +7,9 @@ about:
   TheoRCD's JSFX -- suite of JSFX plugins for mixing and mastering with strong analog-inspired behavior
   Released under GPLv3.
 changelog:
-  0.1.0 Initial public release.
+  0.1.2 Improve mix law in En Choeur plugin to prevent volume dip.
   0.1.1 Plugin names carry "(TheoRCD)"; documentation links point to the README.
+  0.1.0 Initial public release.
 Provides:
   [effect] Ambience 21.jsfx
   [effect] Bus Express.jsfx
