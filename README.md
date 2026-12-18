@@ -47,6 +47,8 @@ The level match is computed comparing the dry input and the final output (after 
 
 ### Canal
 
+![Canal](screenshots/Canal.png)
+
 Console channel preamp, typically meant to be inserted first on every channel. Features basic components to clean up a track and make it ready to mix:
 - high-pass & low-pass filters with variable slope
 - tilt EQ with pivot frequency set at 700 Hz
@@ -56,6 +58,8 @@ Console channel preamp, typically meant to be inserted first on every channel. F
 Inspiration: Tokyo Dawn Labs SlickEQ GE, Fuse Audio Labs preamp plugins, Klanghelm SDRR.
 
 ### EQ Passif
+
+![EQ Passif](screenshots/EQ%20Passif.png)
 
 Passive-like EQ, featuring gentle slopes, saturation and a parallel topology: the contribution of each band is driven independently and then added to the dry signal at the end. It is intended for broad tone shaping, notably on busses and the mixbus. Features:
 - low shelf with optional Pultec-style low-mid dip
@@ -71,6 +75,8 @@ Inspiration: Tokyo Dawn Labs SlickEQ GE, Tokyo Dawn Labs Nova.
 
 ### Sculpture EQ
 
+![Sculpture EQ](screenshots/Sculpture%20EQ.png)
+
 Shaping EQ consisting of resonant high-pass and low-pass filters along with an advanced all-pass filter. The goal of this EQ is primarily to shape the low end of drums, bass and other bass-heavy instruments.
 
 The all-pass filter "Spread" mode was heavily inspired by the "Phi" phase shifting filter network implemented in [Tokyo Dawn Labs SlickEQ GE](https://docs.tokyodawn.net/slickeq-ge/#Low_Frequency_Band).
@@ -78,6 +84,8 @@ The all-pass filter "Spread" mode was heavily inspired by the "Phi" phase shifti
 Inspiration: FabFilter Volcano, Tokyo Dawn Labs SlickEQ GE.
 
 ### La Presse
+
+![La Presse](screenshots/La%20Presse.png)
 
 Powerful general purpose compressor featuring several topologies inspired by classic hardware, along with distinct saturation characters:
 - VCA: compression workhorse suited for all duties, works great for both fast and slow compression at any ratio
@@ -94,6 +102,8 @@ Inspiration: DMG TrackComp, Klanghelm MJUC.
 
 ### Bus Express
 
+![Bus Express](screenshots/Bus%20Express.png)
+
 VCA-style compressor intended for bus and mixbus duties: gluing tracks together, adding punch or pump behavior. Features 2 feedback compression topologies:
 - Glue: unique algorithm consisting of a crest-following detector which follows signal density and allows smoother attack and release
 - Auto: SSLG-like compression with dual-RC auto release
@@ -106,6 +116,8 @@ Inspiration: DMG TrackComp, Stillwell compressors.
 
 ### Rasoir Clipper
 
+![Rasoir Clipper](screenshots/Rasoir%20Clipper.png)
+
 Versatile clipper suited for both clipping a track or bus at the end of the chain, or the mixbus before a limiter. Features:
 - 2 topologies:
   - clean: classic knee shape clipping, pure waveshaper
@@ -116,6 +128,8 @@ Versatile clipper suited for both clipping a track or bus at the end of the chai
 Inspiration: Airwindows clippers.
 
 ### Limiteur
+
+![Limiteur](screenshots/Limiteur.png)
 
 Advanced limiter with lookahead and auto-release, intended for both mixing and mastering duties. Includes an optional clipper inserted in the gain reduction stage itself (instead of simply before or after a limiter). Features:
 - standard input and ceiling controls
@@ -133,6 +147,8 @@ This plugin adds a bit of latency (automatically compensated by REAPER).
 Inspiration: JClones limiter JSFX plugins (notably FabModern itself inspired by FabFilter Pro-L 2), Tokyo Dawn Labs Limiter 6.
 
 ### Palette de Saturation
+
+![Palette de Saturation](screenshots/Palette%20de%20Saturation.png)
 
 Saturation plugin with EQ emphasis suitable for track and bus saturation, from soft to aggressive and/or parallel. Features:
 - 3 modes with adjustable character:
@@ -154,6 +170,8 @@ Inspiration: Tone Projects Kelvin, FabFilter Saturn.
 
 ### Réel
 
+![Réel](screenshots/Re%CC%81el.png)
+
 Tape emulation plugin bringing character found in classic tape machines:
 - odd harmonics saturation, with optional hysteresis bringing even harmonics alongside
 - head bump EQ
@@ -164,6 +182,8 @@ Tape emulation plugin bringing character found in classic tape machines:
 Inspiration: Airwindows ToTape, Aberrant DSP SketchCassette II.
 
 ### Overdrive
+
+![Overdrive](screenshots/Overdrive.png)
 
 Faithful simulation of exact circuits of classic overdrive and distortion guitar pedals.
 
@@ -179,6 +199,8 @@ Plugin behavior was then refined by ear using the following hardware pedals: EHX
 It is recommended to run this plugin at 4x oversampling as its behavior was confirmed at this setting.
 
 ### Gâteries
+
+![Gâteries](screenshots/Ga%CC%82teries.png)
 
 Full-featured gate with advanced sidechain processing. Features:
 - classic controls: threshold, attack and release
@@ -196,6 +218,8 @@ Inspiration: FabFilter Pro-G.
 
 ### Transitoire
 
+![Transitoire](screenshots/Transitoire.png)
+
 No-frills transient designer to help shape the attack and sustain of any track. Features:
 - speed: low means slow or sustained, high means fast or snappy
 - focus: sidechain tilt
@@ -205,6 +229,8 @@ No-frills transient designer to help shape the attack and sustain of any track. 
 This plugin does not feature an analog layer, it aims to stay clean.
 
 ### Déesse
+
+![Déesse](screenshots/De%CC%81esse.png)
 
 No-frills de-esser to help tame sibilance, primarily designed for vocals. Features:
 - standard compression detector path parameters: threshold, ratio, knee, attack and release
@@ -226,11 +252,15 @@ Note: changing the analog layer settings ("Analog (%)" and "Channel ID") mainly 
 
 ### Hall 21
 
+![Hall 21](screenshots/Hall%2021.png)
+
 Vibey room/hall reverb which offers a smooth and pleasant sound suitable for many situations. Inspired by an algorithm by Geraint Luff presented in their [Let's Write A Reverb](https://signalsmith-audio.co.uk/writing/2021/lets-write-a-reverb/) article.
 
 Additionally to classic controls, it allows changing the size of the space in which the sound resonates: a large space with short decay sounds like a damp hall, a small space with long decay sounds like a small concrete room.
 
 ### Ambience 21
+
+![Ambience 21](screenshots/Ambience%2021.png)
 
 Ambience plugin derived from the algorithm by Geraint Luff used for the Hall 21. Allows for very small reverbs to put audio sources in spaces that sound "comfortable" to listen to without any audible decay.
 
@@ -238,9 +268,13 @@ Does not feature diffusion or damping controls but instead features color and si
 
 ### Plate 97
 
+![Plate 97](screenshots/Plate%2097.png)
+
 Plate reverb based on [Jon Dattorro's 1997 classic "tank" figure-8 structure](https://ccrma.stanford.edu/~dattorro/EffectDesignPart1.pdf), itself based on work by Griesinger on the Lexicon 224 hardware unit. This plate reverb sounds typical, like what one would expect from a plate reverb. It blends easily in any situation while keeping its distinctive character.
 
 ### Spring 71
+
+![Spring 71](screenshots/Spring%2071.png)
 
 Studio spring reverb inspired by the architecture and impulse responses of the classic AKG BX20 hardware unit. This aims to sound warm and dense, close to a plate reverb while keeping a distinctive springy character.
 
@@ -249,6 +283,8 @@ Features a "Boing" control which changes the reverb's dispersion.
 ## Modulation and Delay Effects
 
 ### Dernier Délai
+
+![Dernier Délai](screenshots/Dernier%20De%CC%81lai.png)
 
 Full-featured workhorse delay for most common mixing situations. Features:
 - delay time set freely or from REAPER's tempo, with an additional fine control
@@ -272,6 +308,8 @@ Inspiration: Valhalla Delay.
 
 ### En Choeur
 
+![En Choeur](screenshots/En%20Choeur.png)
+
 Full-featured chorus plugin inspired by analog chorus hardware that uses bucket brigade delay circuits. Features:
 - 2 modes:
   - Chorus: uses 2 voices (1 per left/right channel)
@@ -286,6 +324,8 @@ Inspiration: classic chorus specifications, Boss chorus pedals, Juno chorus.
 
 ### En Largeur
 
+![En Largeur](screenshots/En%20Largeur.png)
+
 Simple plugin to add stereo width to a mono source using the Haas delay effect routed in mid-side channels. The mono part of the signal is delayed by the given time, filtered through high-pass & low-pass filters (at 18 dB/oct), and added to the side channel. This creates width that is mono-compatible: the added delayed signal completely nulls when folding the mix back to mono.
 
 The analog layer introduces slow pitch variations on the delayed signal and crosstalk, which can bring a little part of the delayed side signal to the mono part. Thus using the analog layer makes the plugin not 100% transparent in mono.
@@ -293,6 +333,8 @@ The analog layer introduces slow pitch variations on the delayed signal and cros
 Inspiration: Voxengo Stereo Touch.
 
 ### Doublement
+
+![Doublement](screenshots/Doublement.png)
 
 Doubler plugin for thickening and widening audio through micro pitch shifting. It creates 2 copies of the signal and puts them in the left and right channels, these copies can be lightly detuned, delayed and filtered (filters work at 12 dB/oct).
 
@@ -303,6 +345,8 @@ Inspiration: Soundtoys MicroShift, based on the Eventide H3000 unit.
 ## Utility Plugins
 
 ### Le Mètre
+
+![Le Mètre](screenshots/Le%20Me%CC%80tre.png)
 
 Meter plugin mainly intended to be placed in REAPER's monitoring FX chain for monitoring the master or any solo track. Covers most monitoring needs for loudness, energy and frequency content:
 - 6 seconds of history of max sample peak colored according to which frequency bands hold the most RMS energy:
@@ -333,6 +377,8 @@ Meter plugin mainly intended to be placed in REAPER's monitoring FX chain for mo
 Inspiration: Tokyo Dawn Labs Prism, Klanghelm VU Meter.
 
 ### Utilitaire
+
+![Utilitaire](screenshots/Utilitaire.png)
 
 Everyday utility plugin to cover most technical routing operations:
 - mid-side encoding and decoding
